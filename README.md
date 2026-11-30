@@ -6,11 +6,12 @@ Resize it, keep it above your windows, adjust its opacity, or hide the decoratio
 
 ## Download YaKlock
 
-When a Debian package is available, download the `.deb` from the
+A Debian/Ubuntu package is available, download the `.deb` from the
 [GitHub Releases page](https://github.com/bjroberson/yaklock/releases).
 For version 0.7-1, open a terminal in the download directory and run:
 
 ```bash
+wget https://github.com/bjroberson/yaklock/releases/download/v0.7/yaklock_0.7-1_all.deb
 sudo apt install ./yaklock_0.7-1_all.deb
 ```
 
