@@ -39,8 +39,10 @@ DIGIT_ADVANCE = 66
 COLON_ADVANCE = 30
 FACE_HEIGHT = 100
 INACTIVE_OPACITY = 0.45
-LIT_COLOR = (38, 255, 64)
-LIT_RGB = tuple(channel / 255 for channel in LIT_COLOR)
+DEFAULT_TEXT_COLOR = "#26ff40"
+LIT_COLOR = bytes.fromhex(DEFAULT_TEXT_COLOR[1:])
+TIME_SIZE_RANGE = (25, 100)
+DATE_SIZE_RANGE = (8, 24)
 DATE_FORMATS = (
     ("Hidden", ""),
     ("Tuesday, November 24", "%A, %B %-d"),
@@ -60,6 +62,9 @@ DEFAULT_OPTIONS = {
     "date_format": "",
     "clock_size": 100,
     "date_size": 12,
+    "lock_sizes": False,
+    "clock_font": "",
+    "text_color": DEFAULT_TEXT_COLOR,
     "inactive_opacity": INACTIVE_OPACITY,
     "transparent_background": False,
     "save_on_close": True,
@@ -76,20 +81,37 @@ def load_options():
     if not isinstance(saved, dict):
         return options
 
-    for key in ("always_on_top", "transparent_background", "save_on_close"):
+    for key in ("always_on_top", "transparent_background", "save_on_close", "lock_sizes"):
         if isinstance(saved.get(key), bool):
             options[key] = saved[key]
     if saved.get("date_format") in [value for _, value in DATE_FORMATS]:
         options["date_format"] = saved["date_format"]
     if saved.get("decoration_mode") in [value for _, value in DECORATION_MODES]:
         options["decoration_mode"] = saved["decoration_mode"]
+    font = saved.get("clock_font")
+    if isinstance(font, str):
+        options["clock_font"] = font
+    color = saved.get("text_color")
+    if (isinstance(color, str) and len(color) == 7 and color[0] == "#"
+            and all(char in "0123456789abcdefABCDEF" for char in color[1:])):
+        options["text_color"] = color.lower()
     for key, minimum, maximum in (
-        ("clock_size", 25, 100), ("date_size", 8, 24), ("inactive_opacity", 0.1, 1),
+        ("clock_size", *TIME_SIZE_RANGE), ("date_size", *DATE_SIZE_RANGE),
+        ("inactive_opacity", 0.1, 1),
     ):
         value = saved.get(key)
         if type(value) in (int, float) and minimum <= value <= maximum:
             options[key] = value
     return options
+
+
+def locked_sizes(clock_size, date_size, factor):
+    minimum = max(TIME_SIZE_RANGE[0] / clock_size, DATE_SIZE_RANGE[0] / date_size)
+    maximum = min(TIME_SIZE_RANGE[1] / clock_size, DATE_SIZE_RANGE[1] / date_size)
+    factor = min(maximum, max(minimum, factor))
+    # Clamp each result against floating-point roundoff at the boundaries.
+    return (min(TIME_SIZE_RANGE[1], max(TIME_SIZE_RANGE[0], clock_size * factor)),
+            min(DATE_SIZE_RANGE[1], max(DATE_SIZE_RANGE[0], date_size * factor)))
 
 
 def write_options(changes):
@@ -102,15 +124,42 @@ def write_options(changes):
         GLib.file_set_contents(str(CONFIG_FILE), (json.dumps(options, indent=2) + "\n").encode())
 
 
-def draw_face(cr, width, height, value, date, clock_size, date_size, transparent):
+def draw_font_row(cr, width, top, height, value, clock_size, family, rgb):
+    if width <= 24 or height <= 0:
+        return
+    cr.save()
+    cr.select_font_face(family)
+    cr.set_font_size(FACE_HEIGHT)
+    ascent, descent, _, _, _ = cr.font_extents()
+    # Use the widest digit to keep the font size steady as the seconds change.
+    digit_width = max(cr.text_extents(digit).x_advance for digit in "0123456789")
+    reference_width = 6 * digit_width + 2 * cr.text_extents(":").x_advance
+    scale = min((width - 24) / max(1, reference_width),
+                height / max(1, ascent + descent)) * clock_size / 100
+    cr.set_font_size(FACE_HEIGHT * scale)
+    ink = cr.text_extents(value)
+    cr.move_to((width - ink.width) / 2 - ink.x_bearing,
+               top + (height + (ascent - descent) * scale) / 2)
+    cr.set_source_rgb(*rgb)
+    cr.show_text(value)
+    cr.restore()
+
+
+def draw_face(cr, width, height, value, date, clock_size, date_size, transparent,
+              clock_font, color):
     if not transparent:
         cr.set_source_rgb(0, 0, 0)
         cr.paint()
     padding = min(12, height / 8)
     date_height = min(28, height / 4) if date else 0
-    draw_row(cr, width, padding, height - 2 * padding - date_height, value, clock_size, transparent)
+    rgb = tuple(channel / 255 for channel in color)
+    time_height = height - 2 * padding - date_height
+    if clock_font:
+        draw_font_row(cr, width, padding, time_height, value, clock_size, clock_font, rgb)
+    else:
+        draw_row(cr, width, padding, time_height, value, clock_size, transparent, color, rgb)
     if date_height > 2:
-        cr.select_font_face("Sans")
+        cr.select_font_face(clock_font or "Sans")
         cr.set_font_size(date_size)
         extents = cr.text_extents(date)
         available_width = max(1, width - 2 * padding)
@@ -119,14 +168,14 @@ def draw_face(cr, width, height, value, date, clock_size, date_size, transparent
         if fit < 1:
             cr.set_font_size(date_size * fit)
             extents = cr.text_extents(date)
-        cr.set_source_rgb(*LIT_RGB)
+        cr.set_source_rgb(*rgb)
         cr.move_to((width - extents.width) / 2 - extents.x_bearing,
                    height - padding - date_height / 2
                    - extents.y_bearing - extents.height / 2)
         cr.show_text(date)
 
 
-def draw_row(cr, width, top, height, value, clock_size, transparent):
+def draw_row(cr, width, top, height, value, clock_size, transparent, color, rgb):
     row_width = 6 * DIGIT_ADVANCE + 2 * COLON_ADVANCE - 12
     scale = max(0, min((width - 24) / row_width, height / FACE_HEIGHT))
     scale *= clock_size / 100
@@ -137,9 +186,10 @@ def draw_row(cr, width, top, height, value, clock_size, transparent):
     cr.translate((width - row_width * scale) / 2,
                  top + (height - FACE_HEIGHT * scale) / 2)
     cr.scale(scale, scale)
+    unlit = (0.025, 0.12, 0.035) if color == LIT_COLOR else tuple(c * 0.12 for c in rgb)
     for char in value:
         if char == ":":
-            cr.set_source_rgb(*LIT_RGB)
+            cr.set_source_rgb(*rgb)
             cr.rectangle(10, 30, 10, 10)
             cr.rectangle(10, 60, 10, 10)
             cr.fill()
@@ -150,8 +200,7 @@ def draw_row(cr, width, top, height, value, clock_size, transparent):
         for name, (points, x, y) in zip("abcdefg", SEGMENTS):
             if transparent and name not in lit:
                 continue
-            color = LIT_RGB if name in lit else (0.025, 0.12, 0.035)
-            cr.set_source_rgb(*color)
+            cr.set_source_rgb(*(rgb if name in lit else unlit))
             first, *rest = points
             cr.move_to(first[0] + x, first[1] + y)
             for px, py in rest:
@@ -163,17 +212,18 @@ def draw_row(cr, width, top, height, value, clock_size, transparent):
 
 
 def render_face(width, height, value, date="", clock_size=100, date_size=12,
-                transparent=False):
+                transparent=False, clock_font="", text_color=DEFAULT_TEXT_COLOR):
+    color = bytes.fromhex(text_color[1:])
     pixel_format = cairo.FORMAT_A8 if transparent else cairo.FORMAT_RGB24
     surface = cairo.ImageSurface(pixel_format, width, height)
     draw_face(cairo.Context(surface), width, height, value, date, clock_size, date_size,
-              transparent)
+              transparent, clock_font, color)
     surface.flush()
     source = memoryview(surface.get_data())
     stride = surface.get_stride()
     if transparent:
         # Cairo supplies glyph coverage. The pixbuf stores unpremultiplied color.
-        rgba = bytearray(bytes((*LIT_COLOR, 0)) * (width * height))
+        rgba = bytearray(bytes((*color, 0)) * (width * height))
         for y in range(height):
             start = y * width * 4
             rgba[start + 3:start + width * 4:4] = source[y * stride:y * stride + width]
@@ -209,6 +259,13 @@ class ClockWindow(Gtk.ApplicationWindow):
         self.set_keep_above(self.always_on_top)
         self.clock_size = options["clock_size"]
         self.date_size = options["date_size"]
+        self.lock_sizes = options["lock_sizes"]
+        self.clock_font = options["clock_font"]
+        self.text_color = options["text_color"]
+        self.font_families = sorted(
+            {family.get_name() for family in self.get_pango_context().list_families()},
+            key=str.casefold,
+        )
         self.inactive_opacity = options["inactive_opacity"]
         self.date_format = options["date_format"]
         self.save_on_close = options["save_on_close"]
@@ -342,6 +399,9 @@ class ClockWindow(Gtk.ApplicationWindow):
         dialog.get_content_area().add(grid)
 
         choices = (
+            ("Font", [("Digital (default)", "")] + [
+                (family, family) for family in self.font_families
+            ], self.available_clock_font(), self.set_clock_font),
             ("Date format", DATE_FORMATS, self.date_format, self.set_date_format),
             ("Window decorations", DECORATION_MODES, self.decoration_mode,
              self.set_decoration_mode),
@@ -356,27 +416,46 @@ class ClockWindow(Gtk.ApplicationWindow):
             grid.attach(combo, 1, row, 1, 1)
 
         sizes = (
-            ("Time size (%)", "clock_size", self.clock_size, 25, 100, 5),
-            ("Date size (px)", "date_size", self.date_size, 8, 24, 1),
+            ("Time size (%)", "clock_size", self.clock_size, *TIME_SIZE_RANGE, 5),
+            ("Date size (px)", "date_size", self.date_size, *DATE_SIZE_RANGE, 1),
             ("Inactive opacity (%)", "inactive_opacity", self.inactive_opacity * 100,
              10, 100, 5),
         )
+        size_controls = {}
         for row, (label, setting, value, minimum, maximum, step) in enumerate(sizes, len(choices)):
             scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, minimum, maximum, step)
             scale.set_size_request(180, -1)
             scale.set_value(value)
-            scale.connect("value-changed", self.change_appearance, setting)
+            if setting != "inactive_opacity":
+                scale.set_round_digits(-1)
+            handler = scale.connect("value-changed", self.change_appearance, setting, size_controls)
+            size_controls[setting] = (scale, handler)
             grid.attach(Gtk.Label(label=label, xalign=0, mnemonic_widget=scale), 0, row, 1, 1)
             grid.attach(scale, 1, row, 1, 1)
 
+        color_row = len(choices) + len(sizes)
+        rgba = Gdk.RGBA()
+        rgba.parse(self.text_color)
+        color = Gtk.ColorButton(rgba=rgba, use_alpha=False, title="Clock text color")
+        color.connect("color-set", self.set_text_color)
+        reset = Gtk.Button(label="Reset to Default")
+        reset.connect("clicked", self.reset_text_color, color)
+        color_controls = Gtk.Box(spacing=8)
+        color_controls.pack_start(color, False, False, 0)
+        color_controls.pack_start(reset, False, False, 0)
+        grid.attach(Gtk.Label(label="Text color", xalign=0, mnemonic_widget=color),
+                    0, color_row, 1, 1)
+        grid.attach(color_controls, 1, color_row, 1, 1)
+
         toggles = (
+            ("Lock Time and Date Sizes", self.lock_sizes, self.set_lock_sizes, True, ()),
             ("Always on Top", self.always_on_top, self.set_always_on_top, True, ()),
             ("Transparent Background", self.transparent_background, self.set_transparent_background,
              self.get_screen().get_rgba_visual() is not None, ()),
             ("Save Options on Close", self.save_on_close, self.set_save_on_close, True, (dialog,)),
         )
         for row, (label, value, callback, sensitive, args) in enumerate(
-            toggles, len(choices) + len(sizes)
+            toggles, color_row + 1
         ):
             toggle = Gtk.CheckButton(label=label, active=value, sensitive=sensitive)
             toggle.connect("toggled", callback, *args)
@@ -391,18 +470,49 @@ class ClockWindow(Gtk.ApplicationWindow):
         else:
             dialog.destroy()
 
-    def change_appearance(self, scale, setting):
+    def set_lock_sizes(self, toggle):
+        self.lock_sizes = toggle.get_active()
+
+    def change_appearance(self, scale, setting, size_controls):
         value = scale.get_value()
         if setting == "inactive_opacity":
             self.inactive_opacity = value / 100
             self.update_window_appearance()
+            return
+        if self.lock_sizes:
+            factor = value / getattr(self, setting)
+            self.clock_size, self.date_size = locked_sizes(self.clock_size, self.date_size, factor)
+            for name in ("clock_size", "date_size"):
+                control, handler = size_controls[name]
+                with control.handler_block(handler):
+                    control.set_value(getattr(self, name))
         else:
             setattr(self, setting, value)
-            self.resize_face(self.face, self.face.get_allocation())
+        self.resize_face(self.face, self.face.get_allocation())
 
     def set_date_format(self, option):
         self.date_format = option.get_active_id()
         self.refresh()
+
+    def available_clock_font(self):
+        return self.clock_font if self.clock_font in self.font_families else ""
+
+    def set_clock_font(self, option):
+        self.clock_font = option.get_active_id()
+        self.resize_face(self.face, self.face.get_allocation())
+
+    def set_text_color(self, button):
+        rgba = button.get_rgba()
+        self.text_color = "#{:02x}{:02x}{:02x}".format(
+            *(round(channel * 255) for channel in (rgba.red, rgba.green, rgba.blue))
+        )
+        self.resize_face(self.face, self.face.get_allocation())
+
+    def reset_text_color(self, _button, color):
+        rgba = Gdk.RGBA()
+        rgba.parse(DEFAULT_TEXT_COLOR)
+        color.set_rgba(rgba)
+        self.set_text_color(color)
 
     def refresh(self):
         now = datetime.now()
@@ -414,7 +524,8 @@ class ClockWindow(Gtk.ApplicationWindow):
 
     def resize_face(self, _face, allocation):
         frame = (allocation.width, allocation.height, *self.value, self.clock_size,
-                 self.date_size, self.transparent_background)
+                 self.date_size, self.transparent_background, self.available_clock_font(),
+                 self.text_color)
         if frame != self.frame and self.value[0]:
             self.frame = frame
             self.image.set_from_pixbuf(render_face(*frame))
