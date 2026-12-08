@@ -6,12 +6,11 @@ Resize it, keep it above your windows, adjust its opacity, or hide the decoratio
 
 ## Download YaKlock
 
-A Debian/Ubuntu package is available, download the `.deb` from the
+When a Debian package is available, download the `.deb` from the
 [GitHub Releases page](https://github.com/bjroberson/yaklock/releases).
-For version 0.7-1, open a terminal and run:
+For version 0.7-1, open a terminal in the download directory and run:
 
 ```bash
-wget https://github.com/bjroberson/yaklock/releases/download/v0.7/yaklock_0.7-1_all.deb
 sudo apt install ./yaklock_0.7-1_all.deb
 ```
 
@@ -103,7 +102,13 @@ On KDE Plasma, you can add YaKlock to your desktop from the application menu. On
 Open the **Clock** menu when window decorations are visible, or right-click
 the clock face in any mode. Choose **Preferences…** to change the date format,
 clock and date size, inactive opacity, transparency, window decorations, and
-Always on Top in one window. Changes apply to the clock as you make them.
+Always on Top in one window. **Font** applies an installed family to both the
+time and date. **Digital (default)** restores the original digital time face
+and sans-serif date. **Lock Time and Date Sizes** keeps their current size ratio
+when you move either slider, stopping when either reaches its limit.
+**Text color** applies to
+both the time and date. **Reset to Default** brings back the original green.
+Changes apply to the clock as you make them.
 Use **Save Options Now** to save them immediately, or leave **Save Options on
 Close** enabled to save them when you close the clock.
 
