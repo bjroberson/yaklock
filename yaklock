@@ -5,6 +5,7 @@
 import fcntl
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -12,8 +13,14 @@ from sys import byteorder
 
 import cairo
 
-# XWayland lets the window request the desktop's always-on-top state.
-if os.environ.get("DISPLAY"):
+HYPRLAND = bool(
+    os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    or "hyprland" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower().split(":")
+)
+if os.environ.get("WAYLAND_DISPLAY") and HYPRLAND:
+    os.environ.setdefault("GDK_BACKEND", "wayland,x11")
+elif os.environ.get("DISPLAY"):
+    # XWayland lets the window request the desktop's always-on-top state.
     os.environ.setdefault("GDK_BACKEND", "x11,wayland")
 
 import gi
@@ -56,7 +63,23 @@ DECORATION_MODES = (
     ("Always Show", "show"),
     ("Always Hide", "hide"),
 )
+DISPLAY_MODES = (("Window", "window"), ("Desktop", "desktop"), ("Overlay", "overlay"))
+POSITIONS = tuple((f"{y} {x}".capitalize(), f"{y}-{x}")
+                  for y in ("top", "middle", "bottom")
+                  for x in ("left", "center", "right"))
+DIMENSIONS = (
+    ("Width", "widget_width", 205, 8192),
+    ("Height", "widget_height", 64, 8192),
+    ("Horizontal inset", "inset_x", 0, 8192),
+    ("Vertical inset", "inset_y", 0, 8192),
+)
+PLACEMENT = {
+    "monitor": "auto", "position": "top-right",
+    "widget_width": 460, "widget_height": 136, "inset_x": 24, "inset_y": 24,
+}
 DEFAULT_OPTIONS = {
+    **PLACEMENT,
+    "display_mode": "window",
     "decoration_mode": "automatic",
     "always_on_top": True,
     "date_format": "",
@@ -88,6 +111,17 @@ def load_options():
         options["date_format"] = saved["date_format"]
     if saved.get("decoration_mode") in [value for _, value in DECORATION_MODES]:
         options["decoration_mode"] = saved["decoration_mode"]
+    if saved.get("display_mode") in dict(DISPLAY_MODES).values():
+        options["display_mode"] = saved["display_mode"]
+    if saved.get("position") in dict(POSITIONS).values():
+        options["position"] = saved["position"]
+    monitor = saved.get("monitor")
+    if isinstance(monitor, str) and monitor.isprintable() and 0 < len(monitor) <= 128:
+        options["monitor"] = monitor
+    for _, key, low, high in DIMENSIONS:
+        value = saved.get(key)
+        if type(value) is int and low <= value <= high:
+            options[key] = value
     font = saved.get("clock_font")
     if isinstance(font, str):
         options["clock_font"] = font
@@ -248,15 +282,68 @@ def render_face(width, height, value, date="", clock_size=100, date_size=12,
     )
 
 
+def layer_shell():
+    try:
+        gi.require_version("GtkLayerShell", "0.1")
+        from gi.repository import GtkLayerShell
+    except (ImportError, ValueError):
+        return None
+    return GtkLayerShell if GtkLayerShell.is_supported() else None
+
+
+def monitor_choices(display):
+    # GTK3 reports identical model names for some outputs. Match logical origins
+    # to Hyprland connectors when available, retaining a plain GDK fallback.
+    outputs = {}
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        try:
+            raw = subprocess.check_output(["hyprctl", "-j", "monitors"], timeout=0.5,
+                                          stderr=subprocess.DEVNULL)
+            outputs = {(o["x"], o["y"]): (o["name"], o["reserved"])
+                       for o in json.loads(raw)}
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+            pass
+    choices = {}
+    for i in range(display.get_n_monitors()):
+        monitor = display.get_monitor(i)
+        rect = monitor.get_geometry()
+        origin = f"{rect.x},{rect.y}"
+        key, reserved = outputs.get((rect.x, rect.y), (origin, (0, 0, 0, 0)))
+        left, top, right, bottom = reserved
+        label = f"{key} · {monitor.get_model() or 'Display'} ({origin})"
+        choices[key] = (label, monitor, rect.width - left - right, rect.height - top - bottom)
+    return choices
+
+
 class ClockWindow(Gtk.ApplicationWindow):
-    def __init__(self, app):
+    def __init__(self, app, options=None, saved=None):
         super().__init__(application=app, title="YaKlock")
         self.set_default_size(460, 136)
-        self.set_size_request(205, 64)
-        self.saved_options = load_options()
-        options = self.saved_options
+        self.saved_options = saved if saved is not None else load_options()
+        if options is None:
+            options = self.saved_options
+        self.shell = layer_shell()
+        self.display_mode = options["display_mode"]
+        self.active_mode = self.display_mode if self.shell else "window"
+        self.widget_mode = self.active_mode != "window"
+        self.preferences = None
+        self.initial_placement = {key: options[key] for key in PLACEMENT}
+        for key, value in self.initial_placement.items():
+            setattr(self, key, value)
+        if self.widget_mode:
+            shell = self.shell
+            shell.init_for_window(self)
+            shell.set_namespace(self, "yaklock")
+            layer = shell.Layer.BOTTOM if self.active_mode == "desktop" else shell.Layer.TOP
+            shell.set_layer(self, layer)
+            shell.set_keyboard_mode(self, shell.KeyboardMode.NONE)
+            shell.set_exclusive_zone(self, 0)
+            self.place_widget()
+        else:
+            self.set_size_request(205, 64)
         self.always_on_top = options["always_on_top"]
-        self.set_keep_above(self.always_on_top)
+        if not self.widget_mode:
+            self.set_keep_above(self.always_on_top)
         self.clock_size = options["clock_size"]
         self.date_size = options["date_size"]
         self.lock_sizes = options["lock_sizes"]
@@ -326,7 +413,30 @@ class ClockWindow(Gtk.ApplicationWindow):
         self.refresh()
         timer = GLib.timeout_add(100, self.refresh)
         self.connect("destroy", lambda _window: GLib.source_remove(timer))
-        self.connect("destroy", self.save_when_closed)
+        self.connect("destroy", self.on_clock_destroy)
+
+    def place_widget(self):
+        shell = self.shell
+        outputs = monitor_choices(self.get_display())
+        if self.monitor in outputs:
+            _, monitor, max_w, max_h = outputs[self.monitor]
+            shell.set_monitor(self, monitor)
+        else:
+            # The compositor chooses the output. Fit even the smallest candidate.
+            max_w = min((o[2] for o in outputs.values()), default=self.widget_width)
+            max_h = min((o[3] for o in outputs.values()), default=self.widget_height)
+        width = max(1, min(self.widget_width, max_w))
+        height = max(1, min(self.widget_height, max_h))
+        self.set_size_request(width, height)
+        self.set_default_size(width, height)
+        vertical, horizontal = self.position.split("-")
+        for side, inset, room in ((vertical, self.inset_y, max_h - height),
+                                  (horizontal, self.inset_x, max_w - width)):
+            if side in ("middle", "center"):
+                continue
+            edge = getattr(shell.Edge, side.upper())
+            shell.set_anchor(self, edge, True)
+            shell.set_margin(self, edge, max(0, min(inset, room)))
 
     def current_options(self):
         return {key: getattr(self, key) for key in DEFAULT_OPTIONS}
@@ -356,19 +466,26 @@ class ClockWindow(Gtk.ApplicationWindow):
         self.save_on_close = option.get_active()
         self.save_options(dict(self.saved_options, save_on_close=self.save_on_close), parent=dialog)
 
-    def save_when_closed(self, _window):
+    def on_clock_destroy(self, _window):
+        if self.preferences is not None:
+            self.preferences.destroy()
+            self.preferences = None
         if self.save_on_close:
             self.save_options(self.current_options())
 
     def set_always_on_top(self, option):
         self.always_on_top = option.get_active()
-        self.set_keep_above(self.always_on_top)
+        if not self.widget_mode:
+            self.set_keep_above(self.always_on_top)
 
     def update_window_appearance(self, *_args):
         active = self.is_active()
         decorated = self.decoration_mode == "show" or (
             self.decoration_mode == "automatic" and active and not self.transparent_background
         )
+        if self.widget_mode:
+            decorated = False
+            active = True
         self.set_decorated(decorated)
         self.menu_control.set_visible(decorated)
         Gtk.Widget.set_opacity(self, 1.0 if active else self.inactive_opacity)
@@ -390,15 +507,84 @@ class ClockWindow(Gtk.ApplicationWindow):
         else:
             style.remove_class("clock-clear")
 
+    def placement_page(self):
+        grid = Gtk.Grid(column_spacing=16, row_spacing=10, margin=16)
+        outputs = monitor_choices(self.get_display())
+        monitors = [("Automatic", "auto")] + [(item[0], key) for key, item in outputs.items()]
+        if self.monitor != "auto" and self.monitor not in outputs:
+            monitors.append((f"{self.monitor} (disconnected)", self.monitor))
+        controls = {}
+
+        def update(control, key):
+            if isinstance(control, Gtk.SpinButton):
+                setattr(self, key, control.get_value_as_int())
+            else:
+                setattr(self, key, control.get_active_id())
+            controls["inset_x"].set_sensitive(not self.position.endswith("-center"))
+            controls["inset_y"].set_sensitive(not self.position.startswith("middle-"))
+
+        for row, (label, key, entries) in enumerate((
+            ("Monitor", "monitor", monitors), ("Position", "position", POSITIONS)
+        )):
+            combo = Gtk.ComboBoxText()
+            for name, option in entries:
+                combo.append(option, name)
+            combo.set_active_id(getattr(self, key))
+            controls[key] = combo
+            grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
+            grid.attach(combo, 1, row, 1, 1)
+        for row, (label, key, low, high) in enumerate(DIMENSIONS, 2):
+            spin = Gtk.SpinButton.new_with_range(low, high, 1)
+            spin.set_value(getattr(self, key))
+            controls[key] = spin
+            grid.attach(Gtk.Label(label=label + " (px)", xalign=0), 0, row, 1, 1)
+            grid.attach(spin, 1, row, 1, 1)
+        for key, control in controls.items():
+            control.connect("value-changed" if isinstance(control, Gtk.SpinButton)
+                            else "changed", update, key)
+        update(controls["position"], "position")
+
+        def reset(_button):
+            for key, value in PLACEMENT.items():
+                control = controls[key]
+                if isinstance(control, Gtk.SpinButton):
+                    control.set_value(value)
+                else:
+                    control.set_active_id(value)
+
+        reset_button = Gtk.Button(label="Reset placement")
+        reset_button.connect("clicked", reset)
+        grid.attach(reset_button, 1, 6, 1, 1)
+        grid.attach(Gtk.Label(label="Desktop and Overlay share these settings.\n"
+                              "Changes apply when Preferences closes.", xalign=0), 0, 7, 2, 1)
+        return grid
+
     def show_preferences(self):
-        dialog = Gtk.Dialog(title="YaKlock Preferences", transient_for=self, modal=True,
-                            destroy_with_parent=True)
+        if self.preferences is not None:
+            self.preferences.present()
+            return
+        dialog = Gtk.Dialog(title="YaKlock Preferences", modal=True)
+        if HYPRLAND:
+            # Hyprland centers transients on their parent, even at screen edges.
+            # A fixed-size standalone dialog floats independently of the clock.
+            dialog.set_resizable(False)
+        else:
+            dialog.set_transient_for(self)
+            dialog.set_destroy_with_parent(True)
+        self.preferences = dialog
         dialog.add_button("Save Options Now", Gtk.ResponseType.APPLY)
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         grid = Gtk.Grid(column_spacing=16, row_spacing=8, margin=16)
-        dialog.get_content_area().add(grid)
+        if self.shell:
+            tabs = Gtk.Notebook()
+            tabs.append_page(grid, Gtk.Label(label="Clock"))
+            tabs.append_page(self.placement_page(), Gtk.Label(label="Widget placement"))
+            dialog.get_content_area().add(tabs)
+        else:
+            dialog.get_content_area().add(grid)
 
         choices = (
+            ("Display mode", DISPLAY_MODES, self.active_mode, self.select_display_mode),
             ("Font", [("Digital (default)", "")] + [
                 (family, family) for family in self.font_families
             ], self.available_clock_font(), self.set_clock_font),
@@ -411,6 +597,13 @@ class ClockWindow(Gtk.ApplicationWindow):
             for name, option_id in entries:
                 combo.append(option_id, name)
             combo.set_active_id(value)
+            if label == "Display mode":
+                combo.set_sensitive(self.shell is not None)
+                combo.set_tooltip_text(
+                    "Applies when Preferences closes" if self.shell else
+                    "Widget modes require Wayland and GTK Layer Shell bindings")
+            elif label == "Window decorations":
+                combo.set_sensitive(not self.widget_mode)
             combo.connect("changed", callback)
             grid.attach(Gtk.Label(label=label, xalign=0, mnemonic_widget=combo), 0, row, 1, 1)
             grid.attach(combo, 1, row, 1, 1)
@@ -426,6 +619,8 @@ class ClockWindow(Gtk.ApplicationWindow):
             scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, minimum, maximum, step)
             scale.set_size_request(180, -1)
             scale.set_value(value)
+            if setting == "inactive_opacity":
+                scale.set_sensitive(not self.widget_mode)
             if setting != "inactive_opacity":
                 scale.set_round_digits(-1)
             handler = scale.connect("value-changed", self.change_appearance, setting, size_controls)
@@ -449,7 +644,7 @@ class ClockWindow(Gtk.ApplicationWindow):
 
         toggles = (
             ("Lock Time and Date Sizes", self.lock_sizes, self.set_lock_sizes, True, ()),
-            ("Always on Top", self.always_on_top, self.set_always_on_top, True, ()),
+            ("Always on Top", self.always_on_top, self.set_always_on_top, not self.widget_mode, ()),
             ("Transparent Background", self.transparent_background, self.set_transparent_background,
              self.get_screen().get_rgba_visual() is not None, ()),
             ("Save Options on Close", self.save_on_close, self.set_save_on_close, True, (dialog,)),
@@ -464,11 +659,27 @@ class ClockWindow(Gtk.ApplicationWindow):
         dialog.connect("response", self.preferences_response)
         dialog.show_all()
 
+    def select_display_mode(self, combo):
+        self.display_mode = combo.get_active_id()
+
     def preferences_response(self, dialog, response):
         if response == Gtk.ResponseType.APPLY:
             self.save_options(self.current_options(), parent=dialog)
         else:
+            self.preferences = None
             dialog.destroy()
+            moved = self.widget_mode and any(
+                getattr(self, key) != value for key, value in self.initial_placement.items()
+            )
+            if self.shell and (self.display_mode != self.active_mode or moved):
+                # Wayland surface roles cannot be changed after mapping.
+                replacement = ClockWindow(self.get_application(), self.current_options(),
+                                          self.saved_options)
+                self.save_on_close = False
+                self.destroy()
+                replacement.show_all()
+                if not replacement.widget_mode:
+                    replacement.present()
 
     def set_lock_sizes(self, toggle):
         self.lock_sizes = toggle.get_active()
@@ -537,7 +748,7 @@ class ClockWindow(Gtk.ApplicationWindow):
         permanently_borderless = self.decoration_mode == "hide" or (
             self.decoration_mode == "automatic" and self.transparent_background
         )
-        if permanently_borderless and event.button == Gdk.BUTTON_PRIMARY:
+        if not self.widget_mode and permanently_borderless and event.button == Gdk.BUTTON_PRIMARY:
             self.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         return False
@@ -545,14 +756,19 @@ class ClockWindow(Gtk.ApplicationWindow):
 
 def activate(app):
     window = app.get_active_window()
-    if window is None:
+    launching = window is None
+    if launching:
         bundled_icons = Path(__file__).resolve().parent / "icons"
         if bundled_icons.is_dir():
             Gtk.IconTheme.get_default().append_search_path(str(bundled_icons))
         Gtk.Window.set_default_icon_name(ICON_NAME)
         window = ClockWindow(app)
         window.show_all()
-    window.present()
+    if isinstance(window, ClockWindow) and window.widget_mode:
+        if not launching:
+            window.show_preferences()
+    else:
+        window.present()
 
 
 if __name__ == "__main__":

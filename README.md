@@ -124,9 +124,44 @@ last save wins.
 ## Desktop environment
 
 YaKlock has been tested on Ubuntu 26.04 LTS with GNOME and KDE Plasma in Wayland sessions.
-The clock prefers XWayland when an X display is available so it can request
-Always on Top. 
+On Hyprland, YaKlock prefers native Wayland. Other desktops continue to
+prefer XWayland when available for the Always on Top request. An explicit
+`GDK_BACKEND` takes precedence.
 
+### Hyprland widgets
+
+For a source checkout on Ubuntu, install `gir1.2-gtklayershell-0.1` and run
+`./yaklock`. In **Preferences → Display mode**, choose a mode and close
+Preferences to apply it.
+
+- **Window** (default) uses a normal window. Hyprland can tile it.
+- **Desktop** sits above the wallpaper and behind normal windows.
+- **Overlay** sits above normal windows. Fullscreen apps may cover it.
+
+Under **Preferences → Widget placement**, choose a monitor and one of nine
+positions. Set width and height in logical pixels. Insets measure inward
+from the selected edges. Centering an axis disables its inset. Close
+Preferences to apply the changes. Desktop and Overlay share the placement.
+**Reset placement** restores Automatic, top right, 460 × 136 and 24 px insets.
+
+On Hyprland, YaKlock reads monitor names and panel reservations from
+`hyprctl -j monitors` when available. Otherwise it identifies displays by
+their coordinates. Automatic lets the compositor choose the output and
+limits the size and insets to fit the smallest available dimensions.
+A missing monitor uses Automatic without overwriting your selection.
+Reopen YaKlock after changing the monitor layout to reapply placement.
+
+Widgets stay on their output across workspace changes, reserve no screen
+space and take no keyboard focus. Window decorations, inactive opacity, dragging
+and Always on Top apply only in Window mode. For a transparent clock,
+enable **Transparent Background**.
+
+Right-click the clock for Preferences or Close. Launching YaKlock again
+also opens Preferences in widget mode, useful when the clock is covered.
+Use **Save Options Now** if saving on close is disabled.
+
+Without a compatible Wayland session and GTK Layer Shell bindings,
+YaKlock opens a regular window and retains the saved widget preference.
 
 ## License
 

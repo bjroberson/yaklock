@@ -17,6 +17,7 @@ Depends:
  python3 (>= 3.10),
  python3-cairo (>= 1.20),
  python3-gi (>= 3.42),
+Recommends: gir1.2-gtklayershell-0.1 (>= 0.6.0)
 Description: customizable seven-segment desktop clock
  YaKlock displays the time and an optional date in a resizable GTK window.
  Its preferences include transparency, inactive opacity, window decorations,
