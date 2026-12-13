@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     paths:
+      - 'tests/**'
       - 'debian/**'
       - '.github/workflows/debian-package.yml'
       - 'yaklock'
@@ -19,6 +20,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,7 +30,14 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential debhelper desktop-file-utils
+          sudo apt-get install -y build-essential debhelper desktop-file-utils \
+            python3-gi python3-cairo gir1.2-gtk-3.0 xvfb xauth xdotool dbus-daemon
+
+      - name: Read release version
+        id: version
+        run: |
+          version=$(dpkg-parsechangelog -SVersion)
+          echo "tag=v${version%-1}" >> "$GITHUB_OUTPUT"
 
       - name: Build and inspect package
         run: |
@@ -43,6 +53,7 @@ jobs:
           cmp yaklock "$root/usr/bin/yaklock"
           desktop-file-validate "$root/usr/share/applications/io.github.bjroberson.yaklock.desktop"
           diff -r icons/hicolor "$root/usr/share/icons/hicolor"
+          xvfb-run -a dbus-run-session -- bash tests/cli.sh "$root/usr/bin/yaklock"
           cd artifacts
           sha256sum "$package" > SHA256SUMS
 
@@ -52,3 +63,27 @@ jobs:
           name: yaklock-debian-package
           path: artifacts/
           if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    concurrency: yaklock-release
+    steps:
+      - name: Publish the verified package for a new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Leaving its assets unchanged."
+            exit 0
+          fi
+          gh run download "$GITHUB_RUN_ID" --name yaklock-debian-package
+          sha256sum --check SHA256SUMS
+          gh release create "$TAG" yaklock_*_all.deb SHA256SUMS \
+            --target "$GITHUB_SHA" --title "YaKlock $TAG" --generate-notes --latest

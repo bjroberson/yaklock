@@ -1,3 +1,10 @@
+yaklock (0.10-1) unstable; urgency=medium
+
+  * Add -help, -defaults and -options, including a separate factory preview.
+  * Open Preferences on the running clock from the command line.
+
+ -- Brian Roberson <273380181+bjroberson@users.noreply.github.com>  Sun, 13 Dec 2026 09:06:16 -0600
+
 yaklock (0.9-1) unstable; urgency=medium
 
   * Prefer native Wayland on Hyprland and add Desktop and Overlay modes.

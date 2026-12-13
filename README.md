@@ -6,13 +6,12 @@ Resize it, keep it above your windows, adjust its opacity, or hide the decoratio
 
 ## Download YaKlock
 
-A Debian/Ubuntu package is available, download the `.deb` from the
-[GitHub Releases page](https://github.com/bjroberson/yaklock/releases).
-For version 0.8-1, open a terminal and run:
+[Download the latest Debian/Ubuntu package](https://github.com/bjroberson/yaklock/releases/latest).
+Under **Assets**, download the `.deb` and `SHA256SUMS` into an empty directory.
+From that directory, verify and install the package.
 
 ```bash
-wget https://github.com/bjroberson/yaklock/releases/download/v0.8/yaklock_0.8-1_all.deb
-sudo apt install ./yaklock_0.8-1_all.deb
+sha256sum --check SHA256SUMS && sudo apt install ./yaklock_*_all.deb
 ```
 
 APT resolves the runtime dependencies automatically. After installation,
@@ -22,6 +21,20 @@ launch YaKlock from your application menu.
 
 
 Track [known bugs](https://github.com/bjroberson/yaklock/issues?q=is%3Aissue+is%3Aopen+label%3Abug), [planned work](https://github.com/bjroberson/yaklock/issues), and [release milestones](https://github.com/bjroberson/yaklock/milestones).
+
+## Command line
+
+Run `yaklock` to open the clock with your saved settings.
+
+| Command | Behavior |
+| --- | --- |
+| `yaklock -help` | Print usage and exit. Works without a display. |
+| `yaklock -options` | Open Preferences on the running clock, starting it if needed. |
+| `yaklock -defaults` | Open a separate clock with factory settings. Closing it leaves your saved settings alone. |
+| `yaklock -defaults -options` | Open Preferences on the factory clock. Choose **Replace Saved Options** to explicitly save its settings. |
+
+Double-dash forms also work, as does `-h` for help. From a checkout, use
+`./yaklock` in place of `yaklock`.
 
 ## Install from source
 
@@ -162,6 +175,16 @@ Use **Save Options Now** if saving on close is disabled.
 
 Without a compatible Wayland session and GTK Layer Shell bindings,
 YaKlock opens a regular window and retains the saved widget preference.
+
+## Building and releasing
+
+For a release, bump the version in `debian/changelog` in the feature PR.
+The [Debian package workflow](https://github.com/bjroberson/yaklock/actions/workflows/debian-package.yml)
+builds and tests the package on relevant pull requests and every push to
+`main`. After a successful build on `main`, a new version publishes the
+tested package and checksum to GitHub Releases with generated release notes.
+For example, `0.10-1` becomes `v0.10`. Existing releases are left intact.
+A manual run on `main` can retry publication.
 
 ## License
 
