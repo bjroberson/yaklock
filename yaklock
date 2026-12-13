@@ -8,17 +8,26 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from sys import byteorder
+
+VERSION = "0.12"
+CONFIG_VERSION = 2
+
 
 def parse_args():
     parser = argparse.ArgumentParser(prog="yaklock", add_help=False, allow_abbrev=False,
                                      description="Show the YaKlock desktop clock.")
     parser.add_argument("-help", "--help", "-h", action="help",
                         help="show this help and exit")
-    parser.add_argument("-defaults", "--defaults", action="store_true",
-                        help="start a separate clock with factory settings and no autosave")
+    parser.add_argument("-version", "--version", action="version", version=f"YaKlock {VERSION}")
+    parser.add_argument("-diagnostics", "--diagnostics", action="store_true",
+                        help="print desktop capabilities and configuration status, then exit")
+    parser.add_argument("-defaults", "--defaults", "-environment-defaults",
+                        "--environment-defaults", action="store_true",
+                        help="preview environment defaults in a separate clock without autosave")
     parser.add_argument("-options", "--options", action="store_true",
                         help="open Preferences, starting the clock if needed")
     return parser.parse_args()
@@ -30,10 +39,32 @@ if __name__ == "__main__":
 
 import cairo
 
-HYPRLAND = bool(
-    os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-    or "hyprland" in os.environ.get("XDG_CURRENT_DESKTOP", "").lower().split(":")
-)
+
+def desktop_name():
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return "hyprland"
+    if os.environ.get("SWAYSOCK"):
+        return "sway"
+    for key in ("XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "DESKTOP_SESSION"):
+        names = os.environ.get(key, "").lower().split(":")
+        for name in ("hyprland", "gnome", "kde", "plasma", "sway", "xfce"):
+            if name in names:
+                return "kde" if name == "plasma" else name
+        if names[0]:
+            return names[0]
+    return "unknown"
+
+
+DESKTOP = desktop_name()
+SESSION = os.environ.get("XDG_SESSION_TYPE", "").lower()
+if SESSION not in ("x11", "wayland"):
+    if os.environ.get("WAYLAND_DISPLAY"):
+        SESSION = "wayland"
+    elif os.environ.get("DISPLAY"):
+        SESSION = "x11"
+    else:
+        SESSION = "unknown"
+HYPRLAND = DESKTOP == "hyprland"
 if os.environ.get("WAYLAND_DISPLAY") and HYPRLAND:
     os.environ.setdefault("GDK_BACKEND", "wayland,x11")
 elif os.environ.get("DISPLAY"):
@@ -54,6 +85,12 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 
+# A plain X11 session may only advertise the window manager through EWMH.
+if DESKTOP == "unknown" and SESSION == "x11":
+    screen = Gdk.Screen.get_default()
+    if screen and hasattr(screen, "get_window_manager_name"):
+        DESKTOP = (screen.get_window_manager_name() or "unknown").lower()
+PROFILE = f"{DESKTOP}-{SESSION}"
 ICON_NAME = "yaklock"
 DIGITS = (
     "abcdef", "bc", "abdeg", "abcdg", "bcfg",
@@ -119,15 +156,22 @@ DEFAULT_OPTIONS = {
 CONFIG_FILE = Path(GLib.get_user_config_dir()) / "yaklock" / "options.json"
 
 
-def load_options():
-    options = DEFAULT_OPTIONS.copy()
-    try:
-        saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return options
-    if not isinstance(saved, dict):
-        return options
+GLOBAL_KEYS = {"date_format", "clock_size", "date_size", "lock_sizes", "clock_font",
+               "text_color", "save_on_close"}
 
+
+def environment_defaults():
+    options = DEFAULT_OPTIONS.copy()
+    screen = Gdk.Screen.get_default()
+    if screen and screen.get_rgba_visual() and screen.is_composited():
+        options["transparent_background"] = True
+    if DESKTOP == "hyprland" and layer_shell():
+        options.update(display_mode="overlay", decoration_mode="hide")
+    return options
+
+
+def validate_options(saved, defaults):
+    options = defaults.copy()
     for key in ("always_on_top", "transparent_background", "save_on_close", "lock_sizes"):
         if isinstance(saved.get(key), bool):
             options[key] = saved[key]
@@ -172,14 +216,120 @@ def locked_sizes(clock_size, date_size, factor):
             min(DATE_SIZE_RANGE[1], max(DATE_SIZE_RANGE[0], date_size * factor)))
 
 
-def write_options(changes):
+def read_config():
+    try:
+        return CONFIG_FILE.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def parse_config(raw):
+    if raw is None:
+        return "missing", {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return "invalid", {}
+    if not isinstance(data, dict):
+        return "invalid", {}
+    if "config_version" not in data:
+        if "profiles" in data or "global" in data:
+            return "invalid", {}
+        return "legacy", data
+    if data["config_version"] != CONFIG_VERSION:
+        return "unsupported", {}
+    if not (isinstance(data.get("global"), dict) and isinstance(data.get("profiles"), dict)
+            and all(isinstance(value, dict) for value in data["profiles"].values())):
+        return "invalid", {}
+    return "current", data
+
+
+def profile_options(data):
+    shared = {k: v for k, v in data["global"].items() if k in GLOBAL_KEYS}
+    local = {k: v for k, v in data["profiles"].get(PROFILE, {}).items() if k not in GLOBAL_KEYS}
+    return validate_options({**shared, **local}, environment_defaults())
+
+
+def load_options():
+    state, data = parse_config(read_config())
+    return profile_options(data) if state == "current" else environment_defaults()
+
+
+def write_options(changes, *, original=None, migrate=False):
     CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    # Lock a separate file so replacing options.json cannot invalidate the lock.
     with CONFIG_FILE.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        options = load_options()
-        options.update(changes)
-        GLib.file_set_contents(str(CONFIG_FILE), (json.dumps(options, indent=2) + "\n").encode())
+        raw = read_config()
+        state, data = parse_config(raw)
+        if migrate:
+            if raw != original or state not in ("legacy", "invalid"):
+                raise OSError("Settings changed during migration. Restart YaKlock to review them.")
+            # Unique backups survive repeated recovery attempts and partial failures.
+            with tempfile.NamedTemporaryFile(dir=CONFIG_FILE.parent, prefix="options.json.",
+                                             suffix=".bak", delete=False) as backup:
+                backup.write(raw)
+                backup.flush()
+                os.fsync(backup.fileno())
+            state = "missing"
+        if state == "missing":
+            data = {"config_version": CONFIG_VERSION, "global": {}, "profiles": {}}
+        elif state != "current":
+            raise OSError("Open YaKlock normally to review the configuration before saving.")
+        if PROFILE not in data["profiles"]:
+            defaults = environment_defaults()
+            data["profiles"][PROFILE] = {k: v for k, v in defaults.items() if k not in GLOBAL_KEYS}
+            for key in GLOBAL_KEYS:
+                data["global"].setdefault(key, defaults[key])
+        data["app_version"] = VERSION
+        for key, value in changes.items():
+            group = data["global"] if key in GLOBAL_KEYS else data["profiles"][PROFILE]
+            group[key] = value
+        GLib.file_set_contents(str(CONFIG_FILE), (json.dumps(data, indent=2) + "\n").encode())
+
+
+def migration_choice(legacy):
+    dialog = Gtk.MessageDialog(
+        modal=True, message_type=Gtk.MessageType.QUESTION if legacy else Gtk.MessageType.WARNING,
+        text="Migrate your YaKlock settings?" if legacy else "YaKlock cannot read these settings",
+    )
+    dialog.set_resizable(False)
+    detail = ("Import your existing appearance and window settings into the current profile, "
+              "or start fresh with environment defaults." if legacy else
+              "The configuration is damaged. Start fresh to use environment defaults.")
+    dialog.format_secondary_text(
+        f"{detail}\n\nProfile: {PROFILE}\nA backup will be saved beside options.json. "
+        "Quit leaves the original untouched.")
+    dialog.add_button("Quit", Gtk.ResponseType.CANCEL)
+    dialog.add_button("Start Fresh", Gtk.ResponseType.REJECT)
+    if legacy:
+        dialog.add_button("Import Settings", Gtk.ResponseType.ACCEPT)
+    dialog.set_default_response(Gtk.ResponseType.ACCEPT if legacy else Gtk.ResponseType.CANCEL)
+    response = dialog.run()
+    dialog.destroy()
+    return response
+
+
+def initialize_profile():
+    """Return True for onboarding, False for a known profile, None to cancel."""
+    raw = read_config()
+    state, data = parse_config(raw)
+    if state == "unsupported":
+        raise OSError("Unsupported configuration version. Settings were left untouched.")
+    if state in ("legacy", "invalid"):
+        choice = migration_choice(state == "legacy")
+        if choice == Gtk.ResponseType.ACCEPT and state == "legacy":
+            # Older files used implicit window defaults for missing fields.
+            changes = validate_options(data, DEFAULT_OPTIONS)
+        elif choice == Gtk.ResponseType.REJECT:
+            changes = {}
+        else:
+            return None
+        write_options(changes, original=raw, migrate=True)
+        return True
+    first = state == "missing" or PROFILE not in data["profiles"]
+    if first or data.get("app_version") != VERSION:
+        write_options({})
+    return first
 
 
 def draw_font_row(cr, width, top, height, value, clock_size, family, rgb):
@@ -307,6 +457,8 @@ def render_face(width, height, value, date="", clock_size=100, date_size=12,
 
 
 def layer_shell():
+    if Gdk.Display.get_default() is None:
+        return None
     try:
         gi.require_version("GtkLayerShell", "0.1")
         from gi.repository import GtkLayerShell
@@ -339,13 +491,41 @@ def monitor_choices(display):
     return choices
 
 
+def diagnostics():
+    display = Gdk.Display.get_default()
+    backend = display.__gtype__.name if display else "No display"
+    try:
+        state, data = parse_config(read_config())
+    except OSError:
+        state, data = "unreadable", {}
+    if state == "current":
+        state = "initialized" if PROFILE in data["profiles"] else "new profile"
+    return {
+        "YaKlock": VERSION,
+        "Configuration schema": str(CONFIG_VERSION),
+        "Configuration status": state,
+        "Desktop": DESKTOP,
+        "Session": SESSION,
+        "GTK backend": backend,
+        "Layer Shell": "Available" if layer_shell() else "Unavailable",
+        "Profile": PROFILE,
+        "Default mode": environment_defaults()["display_mode"],
+        "Monitors": str(display.get_n_monitors() if display else 0),
+        "Configuration file": str(CONFIG_FILE),
+    }
+
+
+def diagnostic_text(info):
+    return "\n".join(f"{label}: {value}" for label, value in info.items())
+
+
 class ClockWindow(Gtk.ApplicationWindow):
     def __init__(self, app, options=None, saved=None):
         super().__init__(application=app, title="YaKlock")
         self.set_default_size(460, 136)
-        self.preview = getattr(app, "factory_preview", False)
+        self.preview = getattr(app, "defaults_preview", False)
         if saved is None:
-            saved = DEFAULT_OPTIONS.copy() if self.preview else load_options()
+            saved = environment_defaults() if self.preview else load_options()
         self.saved_options = saved
         if options is None:
             options = self.saved_options
@@ -471,6 +651,9 @@ class ClockWindow(Gtk.ApplicationWindow):
     def save_options(self, options, parent=None):
         changes = {key: value for key, value in options.items()
                    if self.preview or value != self.saved_options[key]}
+        if self.preview:
+            # Autosave is disabled in previews and cannot be edited there.
+            changes.pop("save_on_close", None)
         if not changes:
             return
         try:
@@ -586,6 +769,45 @@ class ClockWindow(Gtk.ApplicationWindow):
                               "Choose Apply to preview changes or Close to finish.", xalign=0), 0, 7, 2, 1)
         return grid
 
+    def environment_page(self):
+        grid = Gtk.Grid(column_spacing=12, row_spacing=8, margin=16)
+        info = diagnostics()
+        for row, (label, value) in enumerate(info.items()):
+            grid.attach(Gtk.Label(label=label, xalign=0), 0, row, 1, 1)
+            field = Gtk.Label(label=value, selectable=True, xalign=0, wrap=True,
+                              max_width_chars=32)
+            grid.attach(field, 1, row, 1, 1)
+        copy = Gtk.Button(label="Copy Diagnostics")
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        copy.connect("clicked", lambda _: clipboard.set_text(diagnostic_text(info), -1))
+        grid.attach(copy, 0, len(info), 2, 1)
+        for offset, label in enumerate(("Restore Environment Defaults", "Restore Factory Defaults"), 1):
+            button = Gtk.Button(label=label)
+            button.connect("clicked", self.restore_defaults, offset == 2)
+            grid.attach(button, 0, len(info) + offset, 2, 1)
+        return grid
+
+    def restore_defaults(self, button, factory):
+        dialog = Gtk.MessageDialog(transient_for=self.preferences, modal=True,
+                                   text=button.get_label() + "?")
+        detail = ("Reset shared appearance and this profile to the original window settings."
+                  if factory else "Reset this desktop’s window and widget settings. "
+                  "Keep your shared appearance.")
+        dialog.format_secondary_text(detail + " Other desktop profiles and your autosave "
+                                     "choice are preserved. Normal saving rules apply.")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Restore", Gtk.ResponseType.ACCEPT)
+        response = dialog.run()
+        dialog.destroy()
+        if response != Gtk.ResponseType.ACCEPT:
+            return
+        options = self.current_options()
+        defaults = DEFAULT_OPTIONS if factory else environment_defaults()
+        for key in defaults:
+            if key != "save_on_close" and (factory or key not in GLOBAL_KEYS):
+                options[key] = defaults[key]
+        self.replace_clock(options, self.preferences)
+
     def show_preferences(self):
         if self.preferences is not None:
             self.preferences.present()
@@ -618,6 +840,7 @@ class ClockWindow(Gtk.ApplicationWindow):
                       "Use a compositor that supports Layer Shell, such as Hyprland.",
                 margin=16, wrap=True)
         tabs.append_page(placement, Gtk.Label(label="Widget placement"))
+        tabs.append_page(self.environment_page(), Gtk.Label(label="Environment"))
         dialog.get_content_area().add(tabs)
 
         choices = (
@@ -720,11 +943,13 @@ class ClockWindow(Gtk.ApplicationWindow):
         if not self.shell or (self.display_mode == self.active_mode and not moved):
             return
 
+        self.replace_clock(self.current_options(), dialog if keep_open else None)
+
+    def replace_clock(self, options, dialog):
         # Wayland surface roles cannot change after mapping. Keep the dialog
         # mapped and bind its controls to the replacement clock.
-        replacement = ClockWindow(self.get_application(), self.current_options(),
-                                  self.saved_options)
-        if keep_open:
+        replacement = ClockWindow(self.get_application(), options, self.saved_options)
+        if dialog is not None:
             self.preferences = None
             dialog.disconnect(self.preferences_handler)
             if dialog.get_transient_for() is self:
@@ -736,7 +961,7 @@ class ClockWindow(Gtk.ApplicationWindow):
         self.save_on_close = False
         self.destroy()
         replacement.show_all()
-        if keep_open:
+        if dialog is not None:
             dialog.present()
         elif not replacement.widget_mode:
             replacement.present()
@@ -822,6 +1047,25 @@ def activate(app, show_options=False):
         if bundled_icons.is_dir():
             Gtk.IconTheme.get_default().append_search_path(str(bundled_icons))
         Gtk.Window.set_default_icon_name(ICON_NAME)
+        if not app.defaults_preview:
+            if getattr(app, "initializing", False):
+                return
+            app.initializing = True
+            try:
+                first = initialize_profile()
+                if first is None:
+                    return
+                show_options = first or show_options
+            except (OSError, GLib.Error) as error:
+                dialog = Gtk.MessageDialog(modal=True, message_type=Gtk.MessageType.ERROR,
+                                           buttons=Gtk.ButtonsType.CLOSE,
+                                           text="Could not initialize YaKlock settings")
+                dialog.format_secondary_text(str(error))
+                dialog.run()
+                dialog.destroy()
+                return
+            finally:
+                app.initializing = False
         window = ClockWindow(app)
         window.show_all()
     if show_options:
@@ -840,11 +1084,14 @@ def on_command_line(app, command):
 
 
 if __name__ == "__main__":
+    if args.diagnostics:
+        print(diagnostic_text(diagnostics()))
+        raise SystemExit(0)
     flags = Gio.ApplicationFlags.HANDLES_COMMAND_LINE
     if args.defaults:
         flags |= Gio.ApplicationFlags.NON_UNIQUE
     application = Gtk.Application(application_id="io.github.bjroberson.yaklock", flags=flags)
-    application.factory_preview = args.defaults
+    application.defaults_preview = args.defaults
     application.add_main_option("options", 0, GLib.OptionFlags.NONE,
                                 GLib.OptionArg.NONE, "Open Preferences", None)
     application.connect("activate", activate)

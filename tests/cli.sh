@@ -2,18 +2,20 @@
 # Run with xvfb-run -a dbus-run-session -- bash tests/cli.sh PATH_TO_YAKLOCK
 set -euo pipefail
 clock=$1
+export GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory GIO_USE_VFS=local
 /usr/bin/python3 tests/preferences.py "$clock"
+timeout 180 /usr/bin/python3 tests/profiles.py "$clock"
 export XDG_CONFIG_HOME
 XDG_CONFIG_HOME=$(mktemp -d)
-export GDK_BACKEND=x11 NO_AT_BRIDGE=1
 mkdir "$XDG_CONFIG_HOME/yaklock"
 config="$XDG_CONFIG_HOME/yaklock/options.json"
-echo '{"clock_size": 45}' > "$config"
-cp "$config" "$XDG_CONFIG_HOME/before"
+"$clock" -version | grep -Fx "YaKlock $(dpkg-parsechangelog -SVersion | cut -d- -f1)"
+env -u DISPLAY -u WAYLAND_DISPLAY "$clock" -diagnostics | grep -F 'Configuration status: missing'
+test ! -e "$config"
 trap 'kill ${preview:-} ${primary:-} 2>/dev/null || true' EXIT
 
 help=$(env -u DISPLAY -u WAYLAND_DISPLAY "$clock" -help)
-for flag in -help -defaults -options; do
+for flag in -help -defaults -options -environment-defaults -diagnostics -version; do
     grep -Fq -- "$flag" <<<"$help"
 done
 if "$clock" -invalid; then exit 1; else test "$?" = 2; fi
@@ -25,6 +27,8 @@ wait_for_window() {
 "$clock" &
 primary=$!
 wait_for_window "$primary" YaKlock
+wait_for_window "$primary" 'YaKlock Preferences'
+cp "$config" "$XDG_CONFIG_HOME/before"
 timeout 10 "$clock" -options
 wait_for_window "$primary" 'YaKlock Preferences'
 "$clock" -defaults -options &
