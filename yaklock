@@ -23,6 +23,13 @@ elif os.environ.get("DISPLAY"):
     # XWayland lets the window request the desktop's always-on-top state.
     os.environ.setdefault("GDK_BACKEND", "x11,wayland")
 
+# Discover user-local Layer Shell bindings even when running ./yaklock.
+data_home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+typelibs = data_home / "yaklock" / "typelibs"
+if (typelibs / "GtkLayerShell-0.1.typelib").is_file():
+    paths = os.environ.get("GI_TYPELIB_PATH", "")
+    os.environ["GI_TYPELIB_PATH"] = os.pathsep.join(filter(None, (paths, str(typelibs))))
+
 import gi
 
 gi.require_version("Gtk", "3.0")
@@ -575,13 +582,18 @@ class ClockWindow(Gtk.ApplicationWindow):
         dialog.add_button("Save Options Now", Gtk.ResponseType.APPLY)
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         grid = Gtk.Grid(column_spacing=16, row_spacing=8, margin=16)
+        tabs = Gtk.Notebook()
+        tabs.append_page(grid, Gtk.Label(label="Clock"))
         if self.shell:
-            tabs = Gtk.Notebook()
-            tabs.append_page(grid, Gtk.Label(label="Clock"))
-            tabs.append_page(self.placement_page(), Gtk.Label(label="Widget placement"))
-            dialog.get_content_area().add(tabs)
+            placement = self.placement_page()
         else:
-            dialog.get_content_area().add(grid)
+            placement = Gtk.Label(
+                label="Widget placement requires native Wayland and GTK Layer Shell.\n"
+                      "On Ubuntu, install gir1.2-gtklayershell-0.1 and restart YaKlock.\n"
+                      "Use a compositor that supports Layer Shell, such as Hyprland.",
+                margin=16, wrap=True)
+        tabs.append_page(placement, Gtk.Label(label="Widget placement"))
+        dialog.get_content_area().add(tabs)
 
         choices = (
             ("Display mode", DISPLAY_MODES, self.active_mode, self.select_display_mode),
