@@ -22,6 +22,28 @@ launch YaKlock from your application menu.
 
 Track [known bugs](https://github.com/bjroberson/yaklock/issues?q=is%3Aissue+is%3Aopen+label%3Abug), [planned work](https://github.com/bjroberson/yaklock/issues), and [release milestones](https://github.com/bjroberson/yaklock/milestones).
 
+## First launch and upgrading to v0.12
+
+Preferences opens once for each desktop and session type, even with **Save
+Options on Close** off. The first launch creates a profile such as
+`hyprland-wayland`. A normal version upgrade keeps your choices and skips
+onboarding.
+
+Close older copies before upgrading. On the first normal launch with a
+pre-v0.12 settings file, YaKlock asks you to choose:
+
+- **Import Settings** keeps the existing clock appearance and assigns the
+  previous window and widget choices to the current desktop.
+- **Start Fresh** uses the defaults for your current environment.
+- **Quit** leaves the file untouched and asks again next time.
+
+Import and Start Fresh both back up the exact original file as
+`options.json.<unique-id>.bak` in the configuration directory before writing
+schema 2. If the file is damaged, you can start fresh or quit. YaKlock
+refuses to overwrite an unsupported schema. To roll back, close all clocks,
+keep a copy of the new file and restore the backup as `options.json` before
+starting the older version.
+
 ## Command line
 
 Run `yaklock` to open the clock with your saved settings.
@@ -30,8 +52,11 @@ Run `yaklock` to open the clock with your saved settings.
 | --- | --- |
 | `yaklock -help` | Print usage and exit. Works without a display. |
 | `yaklock -options` | Open Preferences on the running clock, starting it if needed. |
-| `yaklock -defaults` | Open a separate clock with factory settings. Closing it leaves your saved settings alone. |
-| `yaklock -defaults -options` | Open Preferences on the factory clock. Choose **Replace Saved Options** to explicitly save its settings. |
+| `yaklock -defaults` | Preview environment defaults in a separate clock without autosave. |
+| `yaklock -defaults -options` | Open Preferences on the preview. **Replace Saved Options** saves its shared appearance and current profile. |
+| `yaklock -environment-defaults` | Alias for `-defaults`. |
+| `yaklock -version` | Print the application version and exit. |
+| `yaklock -diagnostics` | Report the detected environment and configuration status without changing settings. |
 
 Double-dash forms also work, as does `-h` for help. From a checkout, use
 `./yaklock` in place of `yaklock`.
@@ -136,6 +161,23 @@ Each window loads the saved options when it opens. Saving updates only the
 options changed in that window. If two windows change the same option, the
 last save wins.
 
+### Environment profiles
+
+Time and date sizes, size locking, font, text color, date format and autosave
+are shared. Display mode, window decorations, transparency, inactive opacity,
+Always on Top, monitor, position, insets and dimensions belong to the active
+profile. A new profile starts with the shared appearance.
+
+**Preferences → Environment** shows the app and schema versions, desktop,
+session, GTK backend, Layer Shell availability, active profile, monitor count
+and configuration path. **Copy Diagnostics** includes the path, which may
+contain your username.
+
+- **Restore Environment Defaults** resets only this profile.
+- **Restore Factory Defaults** also resets the shared appearance and uses
+  the original Window mode. Both preserve the autosave preference and other
+  profiles. Normal save rules apply.
+
 ## Desktop environment
 
 YaKlock has been tested on Ubuntu 26.04 LTS with GNOME and KDE Plasma in Wayland sessions.
@@ -149,7 +191,12 @@ For a source checkout on Ubuntu, install `gir1.2-gtklayershell-0.1` and run
 `./yaklock`. In **Preferences → Display mode**, choose a mode and click
 **Apply**.
 
-- **Window** (default) uses a normal window. Hyprland can tile it.
+New Hyprland profiles default to **Overlay** when native GTK Layer Shell is
+available. Otherwise the default is **Window**. Transparent backgrounds are
+enabled by default when the screen supports composited RGBA windows.
+Imported preferences take priority.
+
+- **Window** uses a normal window. Hyprland can tile it.
 - **Desktop** sits above the wallpaper and behind normal windows.
 - **Overlay** sits above normal windows. Fullscreen apps may cover it.
 
@@ -180,7 +227,7 @@ YaKlock opens a regular window and retains the saved widget preference.
 
 ## Building and releasing
 
-For a release, bump the version in `debian/changelog` in the feature PR.
+For a release, update `VERSION` in `yaklock` and bump `debian/changelog` in the feature PR.
 The [Debian package workflow](https://github.com/bjroberson/yaklock/actions/workflows/debian-package.yml)
 builds and tests the package on relevant pull requests and every push to
 `main`. After a successful build on `main`, a new version publishes the
