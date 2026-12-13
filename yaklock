@@ -583,7 +583,7 @@ class ClockWindow(Gtk.ApplicationWindow):
         reset_button.connect("clicked", reset)
         grid.attach(reset_button, 1, 6, 1, 1)
         grid.attach(Gtk.Label(label="Desktop and Overlay share these settings.\n"
-                              "Changes apply when Preferences closes.", xalign=0), 0, 7, 2, 1)
+                              "Choose Apply to preview changes or Close to finish.", xalign=0), 0, 7, 2, 1)
         return grid
 
     def show_preferences(self):
@@ -598,10 +598,14 @@ class ClockWindow(Gtk.ApplicationWindow):
         else:
             dialog.set_transient_for(self)
             dialog.set_destroy_with_parent(True)
-        self.preferences = dialog
         save_label = "Replace Saved Options" if self.preview else "Save Options Now"
-        dialog.add_button(save_label, Gtk.ResponseType.APPLY)
+        dialog.add_button(save_label, Gtk.ResponseType.ACCEPT)
+        dialog.add_button("Apply", Gtk.ResponseType.APPLY)
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
+        self.populate_preferences(dialog)
+
+    def populate_preferences(self, dialog, page=0):
+        self.preferences = dialog
         grid = Gtk.Grid(column_spacing=16, row_spacing=8, margin=16)
         tabs = Gtk.Notebook()
         tabs.append_page(grid, Gtk.Label(label="Clock"))
@@ -633,7 +637,7 @@ class ClockWindow(Gtk.ApplicationWindow):
             if label == "Display mode":
                 combo.set_sensitive(self.shell is not None)
                 combo.set_tooltip_text(
-                    "Applies when Preferences closes" if self.shell else
+                    "Choose Apply or Close to change display mode" if self.shell else
                     "Widget modes require Wayland and GTK Layer Shell bindings")
             elif label == "Window decorations":
                 combo.set_sensitive(not self.widget_mode)
@@ -690,30 +694,52 @@ class ClockWindow(Gtk.ApplicationWindow):
             toggle.connect("toggled", callback, *args)
             grid.attach(toggle, 0, row, 2, 1)
 
-        dialog.connect("response", self.preferences_response)
+        self.preferences_handler = dialog.connect("response", self.preferences_response)
         dialog.show_all()
+        tabs.set_current_page(page)
 
     def select_display_mode(self, combo):
         self.display_mode = combo.get_active_id()
 
     def preferences_response(self, dialog, response):
-        if response == Gtk.ResponseType.APPLY:
+        focus = dialog.get_focus()
+        if isinstance(focus, Gtk.SpinButton):
+            focus.update()
+        if response == Gtk.ResponseType.ACCEPT:
             self.save_options(self.current_options(), parent=dialog)
-        else:
+            return
+
+        keep_open = response == Gtk.ResponseType.APPLY
+        if not keep_open:
             self.preferences = None
             dialog.destroy()
-            moved = self.widget_mode and any(
-                getattr(self, key) != value for key, value in self.initial_placement.items()
-            )
-            if self.shell and (self.display_mode != self.active_mode or moved):
-                # Wayland surface roles cannot be changed after mapping.
-                replacement = ClockWindow(self.get_application(), self.current_options(),
-                                          self.saved_options)
-                self.save_on_close = False
-                self.destroy()
-                replacement.show_all()
-                if not replacement.widget_mode:
-                    replacement.present()
+
+        moved = self.widget_mode and any(
+            getattr(self, key) != value for key, value in self.initial_placement.items()
+        )
+        if not self.shell or (self.display_mode == self.active_mode and not moved):
+            return
+
+        # Wayland surface roles cannot change after mapping. Keep the dialog
+        # mapped and bind its controls to the replacement clock.
+        replacement = ClockWindow(self.get_application(), self.current_options(),
+                                  self.saved_options)
+        if keep_open:
+            self.preferences = None
+            dialog.disconnect(self.preferences_handler)
+            if dialog.get_transient_for() is self:
+                dialog.set_transient_for(replacement)
+            tabs = dialog.get_content_area().get_children()[0]
+            page = tabs.get_current_page()
+            tabs.destroy()
+            replacement.populate_preferences(dialog, page)
+        self.save_on_close = False
+        self.destroy()
+        replacement.show_all()
+        if keep_open:
+            dialog.present()
+        elif not replacement.widget_mode:
+            replacement.present()
 
     def set_lock_sizes(self, toggle):
         self.lock_sizes = toggle.get_active()
