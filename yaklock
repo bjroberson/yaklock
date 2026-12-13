@@ -2,6 +2,7 @@
 # Copyright (C) 2026 Brian Roberson
 # SPDX-License-Identifier: GPL-3.0-or-later
 
+import argparse
 import fcntl
 import json
 import os
@@ -10,6 +11,22 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from sys import byteorder
+
+def parse_args():
+    parser = argparse.ArgumentParser(prog="yaklock", add_help=False, allow_abbrev=False,
+                                     description="Show the YaKlock desktop clock.")
+    parser.add_argument("-help", "--help", "-h", action="help",
+                        help="show this help and exit")
+    parser.add_argument("-defaults", "--defaults", action="store_true",
+                        help="start a separate clock with factory settings and no autosave")
+    parser.add_argument("-options", "--options", action="store_true",
+                        help="open Preferences, starting the clock if needed")
+    return parser.parse_args()
+
+
+# Help and argument errors work without GTK or a graphical session.
+if __name__ == "__main__":
+    args = parse_args()
 
 import cairo
 
@@ -326,7 +343,10 @@ class ClockWindow(Gtk.ApplicationWindow):
     def __init__(self, app, options=None, saved=None):
         super().__init__(application=app, title="YaKlock")
         self.set_default_size(460, 136)
-        self.saved_options = saved if saved is not None else load_options()
+        self.preview = getattr(app, "factory_preview", False)
+        if saved is None:
+            saved = DEFAULT_OPTIONS.copy() if self.preview else load_options()
+        self.saved_options = saved
         if options is None:
             options = self.saved_options
         self.shell = layer_shell()
@@ -450,7 +470,7 @@ class ClockWindow(Gtk.ApplicationWindow):
 
     def save_options(self, options, parent=None):
         changes = {key: value for key, value in options.items()
-                   if value != self.saved_options[key]}
+                   if self.preview or value != self.saved_options[key]}
         if not changes:
             return
         try:
@@ -477,7 +497,7 @@ class ClockWindow(Gtk.ApplicationWindow):
         if self.preferences is not None:
             self.preferences.destroy()
             self.preferences = None
-        if self.save_on_close:
+        if self.save_on_close and not self.preview:
             self.save_options(self.current_options())
 
     def set_always_on_top(self, option):
@@ -579,7 +599,8 @@ class ClockWindow(Gtk.ApplicationWindow):
             dialog.set_transient_for(self)
             dialog.set_destroy_with_parent(True)
         self.preferences = dialog
-        dialog.add_button("Save Options Now", Gtk.ResponseType.APPLY)
+        save_label = "Replace Saved Options" if self.preview else "Save Options Now"
+        dialog.add_button(save_label, Gtk.ResponseType.APPLY)
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         grid = Gtk.Grid(column_spacing=16, row_spacing=8, margin=16)
         tabs = Gtk.Notebook()
@@ -659,7 +680,8 @@ class ClockWindow(Gtk.ApplicationWindow):
             ("Always on Top", self.always_on_top, self.set_always_on_top, not self.widget_mode, ()),
             ("Transparent Background", self.transparent_background, self.set_transparent_background,
              self.get_screen().get_rgba_visual() is not None, ()),
-            ("Save Options on Close", self.save_on_close, self.set_save_on_close, True, (dialog,)),
+            ("Save Options on Close", self.save_on_close and not self.preview,
+             self.set_save_on_close, not self.preview, (dialog,)),
         )
         for row, (label, value, callback, sensitive, args) in enumerate(
             toggles, color_row + 1
@@ -766,7 +788,7 @@ class ClockWindow(Gtk.ApplicationWindow):
         return False
 
 
-def activate(app):
+def activate(app, show_options=False):
     window = app.get_active_window()
     launching = window is None
     if launching:
@@ -776,14 +798,30 @@ def activate(app):
         Gtk.Window.set_default_icon_name(ICON_NAME)
         window = ClockWindow(app)
         window.show_all()
-    if isinstance(window, ClockWindow) and window.widget_mode:
+    if show_options:
+        window.show_preferences()
+    elif isinstance(window, ClockWindow) and window.widget_mode:
         if not launching:
             window.show_preferences()
     else:
         window.present()
 
 
+def on_command_line(app, command):
+    # GTK forwards subsequent invocations to the existing clock over D-Bus.
+    activate(app, command.get_options_dict().contains("options"))
+    return 0
+
+
 if __name__ == "__main__":
-    application = Gtk.Application(application_id="io.github.bjroberson.yaklock")
+    flags = Gio.ApplicationFlags.HANDLES_COMMAND_LINE
+    if args.defaults:
+        flags |= Gio.ApplicationFlags.NON_UNIQUE
+    application = Gtk.Application(application_id="io.github.bjroberson.yaklock", flags=flags)
+    application.factory_preview = args.defaults
+    application.add_main_option("options", 0, GLib.OptionFlags.NONE,
+                                GLib.OptionArg.NONE, "Open Preferences", None)
     application.connect("activate", activate)
-    raise SystemExit(application.run())
+    application.connect("command-line", on_command_line)
+    argv = [sys.argv[0]] + (["--options"] if args.options else [])
+    raise SystemExit(application.run(argv))
