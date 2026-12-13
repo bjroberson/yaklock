@@ -122,7 +122,9 @@ and sans-serif date. **Lock Time and Date Sizes** keeps their current size ratio
 when you move either slider, stopping when either reaches its limit.
 **Text color** applies to
 both the time and date. **Reset to Default** brings back the original green.
-Changes apply to the clock as you make them.
+Appearance changes preview immediately. Choose **Apply** to try a new display
+mode or widget placement while keeping Preferences open on the same tab.
+**Apply** does not write settings to disk. **Close** also applies pending changes.
 Use **Save Options Now** to save them immediately, or leave **Save Options on
 Close** enabled to save them when you close the clock.
 
@@ -144,8 +146,8 @@ prefer XWayland when available for the Always on Top request. An explicit
 ### Hyprland widgets
 
 For a source checkout on Ubuntu, install `gir1.2-gtklayershell-0.1` and run
-`./yaklock`. In **Preferences → Display mode**, choose a mode and close
-Preferences to apply it.
+`./yaklock`. In **Preferences → Display mode**, choose a mode and click
+**Apply**.
 
 - **Window** (default) uses a normal window. Hyprland can tile it.
 - **Desktop** sits above the wallpaper and behind normal windows.
@@ -153,8 +155,8 @@ Preferences to apply it.
 
 Under **Preferences → Widget placement**, choose a monitor and one of nine
 positions. Set width and height in logical pixels. Insets measure inward
-from the selected edges. Centering an axis disables its inset. Close
-Preferences to apply the changes. Desktop and Overlay share the placement.
+from the selected edges. Centering an axis disables its inset. Click
+**Apply** to see the changes. Desktop and Overlay share the placement.
 **Reset placement** restores Automatic, top right, 460 × 136 and 24 px insets.
 
 On Hyprland, YaKlock reads monitor names and panel reservations from

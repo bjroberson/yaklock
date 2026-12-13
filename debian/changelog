@@ -1,3 +1,10 @@
+yaklock (0.11-1) unstable; urgency=medium
+
+  * Apply display mode and widget placement without closing Preferences.
+  * Keep the selected tab open and preserve explicit saving and autosave.
+
+ -- Brian Roberson <273380181+bjroberson@users.noreply.github.com>  Sun, 13 Dec 2026 09:19:33 -0600
+
 yaklock (0.10-1) unstable; urgency=medium
 
   * Add -help, -defaults and -options, including a separate factory preview.
