@@ -826,8 +826,19 @@ class ClockWindow(Gtk.ApplicationWindow):
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         self.populate_preferences(dialog)
 
+    def set_overlay_layer(self, layer):
+        self.shell.set_layer(self, layer)
+        # Covered outputs can stop sending frame callbacks. GTK Layer Shell
+        # 0.9+ can flush the layer change without waiting for another frame.
+        if self.get_mapped() and hasattr(self.shell, "try_force_commit"):
+            self.shell.try_force_commit(self)
+
     def populate_preferences(self, dialog, page=0):
         self.preferences = dialog
+        # A top-layer widget can cover even a modal dialog. Apply also
+        # rebuilds these controls when the clock surface is replaced.
+        if self.active_mode == "overlay":
+            self.set_overlay_layer(self.shell.Layer.BOTTOM)
         grid = Gtk.Grid(column_spacing=16, row_spacing=8, margin=16)
         tabs = Gtk.Notebook()
         tabs.append_page(grid, Gtk.Label(label="Clock"))
@@ -836,7 +847,7 @@ class ClockWindow(Gtk.ApplicationWindow):
         else:
             placement = Gtk.Label(
                 label="Widget placement requires native Wayland and GTK Layer Shell.\n"
-                      "On Ubuntu, install gir1.2-gtklayershell-0.1 and restart YaKlock.\n"
+                      "Install gtk-layer-shell (Arch) or gir1.2-gtklayershell-0.1 (Ubuntu), then restart.\n"
                       "Use a compositor that supports Layer Shell, such as Hyprland.",
                 margin=16, wrap=True)
         tabs.append_page(placement, Gtk.Label(label="Widget placement"))
@@ -941,6 +952,8 @@ class ClockWindow(Gtk.ApplicationWindow):
             getattr(self, key) != value for key, value in self.initial_placement.items()
         )
         if not self.shell or (self.display_mode == self.active_mode and not moved):
+            if not keep_open and self.active_mode == "overlay":
+                self.set_overlay_layer(self.shell.Layer.TOP)
             return
 
         self.replace_clock(self.current_options(), dialog if keep_open else None)

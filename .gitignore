@@ -3,3 +3,8 @@ __pycache__/
 .venv/
 .env
 options.json
+
+# Local Arch builds
+/pkg/
+/src/
+/yaklock-*.pkg.tar.*

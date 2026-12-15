@@ -42,6 +42,12 @@ with tempfile.TemporaryDirectory() as config:
         settle()
         current, = app.get_windows()
         assert current.preferences is dialog and dialog.get_mapped() and not unmapped
+        if current.widget_mode:
+            shell = current.shell
+            if native:
+                assert shell.get_layer(current) == shell.Layer.BOTTOM
+            else:
+                shell.set_layer.assert_called_with(current, shell.Layer.BOTTOM)
         return current
 
     settle()
@@ -69,5 +75,17 @@ with tempfile.TemporaryDirectory() as config:
     window, = app.get_windows()
     assert window.active_mode == "overlay" and window.preferences is None
     assert module["load_options"]()["display_mode"] == "window"
+    window.show_preferences()
+    dialog = window.preferences
+    unmapped.clear()
+    dialog.connect("unmap", lambda *_: unmapped.append(True))
+    assert apply() is window
+    window.preferences.response(Gtk.ResponseType.CLOSE)
+    settle()
+    if native:
+        assert window.shell.get_layer(window) == window.shell.Layer.TOP
+    else:
+        window.shell.set_layer.assert_called_with(window, window.shell.Layer.TOP)
+        window.shell.try_force_commit.assert_called_with(window)
     window.destroy()
     assert module["load_options"]()["display_mode"] == "overlay"

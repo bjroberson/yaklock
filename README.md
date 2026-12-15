@@ -1,10 +1,35 @@
 # YaKlock
 
-YaKlock is a transparent, sticky digital clock for Ubuntu and Kubuntu desktops that keeps the time in sight and stays out of your way.
+YaKlock is a transparent, sticky digital clock for Omarchy, Ubuntu and Kubuntu desktops that keeps the time in sight and stays out of your way.
 
 Resize it, keep it above your windows, adjust its opacity, or hide the decorations until only the digits remain. Right-click to customize it; YaKlock remembers your settings.
 
-## Download YaKlock
+## Install on Omarchy or Arch Linux
+
+Use a trusted checkout with Arch’s standard `base-devel` tools installed.
+Review the [PKGBUILD](PKGBUILD), then run this as your regular user from
+the repository root.
+
+```bash
+makepkg -si
+```
+
+This builds the local checkout, including any edits. The package requires
+`python`, `python-gobject`, `python-cairo`, `gtk3` and `gtk-layer-shell`.
+GTK4 Layer Shell cannot supply the GTK3 bindings. No compositor rules are
+needed. The package installs the script, launcher and four icon sizes.
+
+Open **YaKlock** in the application launcher or run `yaklock`. To check
+the session before migrating settings, run `yaklock --diagnostics`.
+On Hyprland, look for `GdkWaylandDisplay` and `Layer Shell: Available`.
+Use `yaklock --defaults` for a separate preview without autosave.
+
+For an upgrade, close YaKlock, update the checkout and run `makepkg -si`
+again. Use `makepkg -fsi` to rebuild an existing package of the same
+version. Remove the package with `sudo pacman -R yaklock`. Your user
+settings remain in `${XDG_CONFIG_HOME:-$HOME/.config}/yaklock/`.
+
+## Download for Ubuntu and Kubuntu
 
 [Download the latest Debian/Ubuntu package](https://github.com/bjroberson/yaklock/releases/latest).
 Under **Assets**, download the `.deb` and `SHA256SUMS` into an empty directory.
@@ -124,7 +149,7 @@ cp "${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.bjroberson.yaklo
 )
 ```
 
-Launching YaKlock again opens an additional clock.
+Launching YaKlock again activates the existing clock or opens its widget preferences.
 
 To disable automatic startup:
 
@@ -203,7 +228,11 @@ Imported preferences take priority.
 Under **Preferences → Widget placement**, choose a monitor and one of nine
 positions. Set width and height in logical pixels. Insets measure inward
 from the selected edges. Centering an axis disables its inset. Click
-**Apply** to see the changes. Desktop and Overlay share the placement.
+**Apply** to update the placement. Desktop and Overlay share the placement.
+While Preferences is open, Overlay temporarily moves behind normal windows
+so it cannot cover the controls. Apply keeps the dialog open. Close it to
+see the clock above your windows again.
+
 **Reset placement** restores Automatic, top right, 460 × 136 and 24 px insets.
 
 On Hyprland, YaKlock reads monitor names and panel reservations from
