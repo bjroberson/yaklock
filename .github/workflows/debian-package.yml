@@ -24,24 +24,12 @@ jobs:
           pacman -Syu --needed --noconfirm git python python-gobject python-cairo gtk3 gtk-layer-shell \
             xorg-server-xvfb xdotool dbus ttf-dejavu desktop-file-utils
 
-          mkdir "$RUNNER_TEMP/probe"
-          cat > "$RUNNER_TEMP/probe/git" <<'EOF'
-          #!/bin/bash
-          if [[ " $* " == *" fetch "* ]]; then
-            {
-              id
-              echo "checkout HOME=$HOME"
-              /usr/bin/git config --show-origin --show-scope --get-all safe.directory || :
-            } > "$RUNNER_TEMP/checkout-id"
-          fi
-          exec /usr/bin/git "$@"
-          EOF
-          chmod +x "$RUNNER_TEMP/probe/git"
-          echo "$RUNNER_TEMP/probe" >> "$GITHUB_PATH"
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          # Let checkout create both the worktree and .git as the job user.
+          path: source
+          set-safe-directory: false
           fetch-depth: 0
           persist-credentials: false
 
@@ -54,16 +42,11 @@ jobs:
 
       - name: Build, upgrade, reinstall and run GTK tests
         shell: bash
+        working-directory: source
         run: |
-          if [[ ${{ matrix.distro }} == arch ]]; then
-            cat "$RUNNER_TEMP/checkout-id"
-            id
-            echo "shell HOME=$HOME"
-            stat -c '%n %u:%g %a' . .git
-            findmnt -T "$PWD" -no TARGET,FSTYPE,VFS-OPTIONS
-            git config --show-origin --show-scope --get-all safe.directory || :
-            git rev-parse HEAD || echo "plain Git exited $?"
-          fi
+          id
+          stat -c '%n %u:%g %a' .. . .git
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           export VERSION=$(sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p' yaklock)
           [[ $VERSION =~ ^[0-9]+\.[0-9]+$ ]]
           bash .github/scripts/package.sh "${{ matrix.distro }}"
@@ -71,7 +54,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: yaklock-${{ matrix.distro }}-${{ github.sha }}
-          path: artifacts/
+          path: source/artifacts/
           if-no-files-found: error
 
   verify:

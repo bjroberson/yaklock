@@ -8,20 +8,14 @@ BASELINE=$work/previous
 artifacts=$PWD/artifacts
 mkdir "$artifacts"
 if [[ $1 == arch ]]; then
-    # Drop root for Git, even when the mounted runner UID has no passwd entry.
-    owner=$(stat -c %u .)
-    group=$(stat -c %g .)
-    as_owner=(setpriv --reuid "$owner" --regid "$group" --clear-groups)
-    head=$("${as_owner[@]}" git rev-parse HEAD)
-    [[ $head == "$GITHUB_SHA" ]]
     useradd -m -U builder
     chown builder:builder "$work"
     export_source() {
         runuser -u builder -- mkdir "$2"
-        "${as_owner[@]}" git archive "$1" | runuser -u builder -- tar -x -C "$2"
+        git archive "$1" | runuser -u builder -- tar -x -C "$2"
     }
     export_source "$baseline" "$BASELINE"
-    export_source "$head" "$work/current"
+    export_source "$GITHUB_SHA" "$work/current"
     stat -c '%n %u:%g %a' . .git "$BASELINE" "$work/current"
     (cd "$BASELINE" && runuser -u builder -- makepkg --noconfirm)
     cd "$work/current"
@@ -33,7 +27,6 @@ if [[ $1 == arch ]]; then
     remove=(pacman -R --noconfirm yaklock)
     previous="$BASELINE/yaklock-0.12-2-any.pkg.tar.zst"
 else
-    [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
     mkdir "$BASELINE"
     git archive "$baseline" | tar -x -C "$BASELINE"
     [[ $(dpkg-parsechangelog -SVersion) == "$VERSION-1" ]]
