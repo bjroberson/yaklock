@@ -167,8 +167,9 @@ Open the **Clock** menu when window decorations are visible, or right-click
 the clock face in any mode. Choose **Preferences…** to change the date format,
 clock and date size, inactive opacity, transparency, window decorations, and
 Always on Top in one window. **Font** applies an installed family to both the
-time and date. **Digital (default)** restores the original digital time face
-and sans-serif date. **Lock Time and Date Sizes** keeps their current size ratio
+time and date. **Digital (default)** uses matching segmented digits and
+uppercase date lettering. Dates containing unsupported characters use a
+sans-serif fallback. **Lock Time and Date Sizes** keeps their current size ratio
 when you move either slider, stopping when either reaches its limit.
 **Text color** applies to
 both the time and date. **Reset to Default** brings back the original green.

@@ -103,6 +103,23 @@ SEGMENTS = (
     (HORIZONTAL, 5, 90), (VERTICAL, 0, 52), (VERTICAL, 0, 5),
     (HORIZONTAL, 5, 45),
 )
+# Letters share the seven digit segments. Add a split center stem and
+# four diagonals for weekday and month names.
+LETTER_STROKES = {
+    "h": (27, 6, 27, 48), "i": (27, 52, 27, 94),
+    "j": (6, 7, 26, 48), "k": (48, 7, 28, 48),
+    "l": (26, 52, 6, 93), "m": (28, 52, 48, 93),
+}
+DIGITAL_GLYPHS = dict(zip("0123456789", DIGITS))
+DIGITAL_GLYPHS.update({
+    "A": "abcefg", "B": "abcdghi", "C": "adef", "D": "abcdhi",
+    "E": "adefg", "F": "aefg", "G": "acdefg", "H": "bcefg",
+    "I": "adhi", "J": "bcde", "K": "efkm", "L": "def",
+    "M": "bcefjk", "N": "bcefjm", "O": "abcdef", "P": "abefg",
+    "Q": "abcdefm", "R": "abefgm", "S": "acdfg", "T": "ahi",
+    "U": "bcdef", "V": "efkl", "W": "bceflm", "X": "jklm",
+    "Y": "ijk", "Z": "adkl",
+})
 DIGIT_ADVANCE = 66
 COLON_ADVANCE = 30
 FACE_HEIGHT = 100
@@ -367,6 +384,12 @@ def draw_face(cr, width, height, value, date, clock_size, date_size, transparent
     else:
         draw_row(cr, width, padding, time_height, value, clock_size, transparent, color, rgb)
     if date_height > 2:
+        digital_date = date.upper()
+        if not clock_font and all(c in DIGITAL_GLYPHS or c in " ," for c in digital_date):
+            draw_digital_date(cr, width, height - padding - date_height, date_height,
+                              digital_date, date_size, rgb)
+            return
+        # Keep localized dates intact when the segment alphabet cannot express them.
         cr.select_font_face(clock_font or "Sans")
         cr.set_font_size(date_size)
         extents = cr.text_extents(date)
@@ -381,6 +404,48 @@ def draw_face(cr, width, height, value, date, clock_size, date_size, transparent
                    height - padding - date_height / 2
                    - extents.y_bearing - extents.height / 2)
         cr.show_text(date)
+
+
+def draw_segments(cr, lit, rgb, unlit=None):
+    for name, (points, x, y) in zip("abcdefg", SEGMENTS):
+        if unlit is None and name not in lit:
+            continue
+        cr.set_source_rgb(*(rgb if name in lit else unlit))
+        first, *rest = points
+        cr.move_to(first[0] + x, first[1] + y)
+        for px, py in rest:
+            cr.line_to(px + x, py + y)
+        cr.close_path()
+        cr.fill()
+    for name in lit:
+        if name in LETTER_STROKES:
+            x1, y1, x2, y2 = LETTER_STROKES[name]
+            cr.move_to(x1, y1)
+            cr.line_to(x2, y2)
+            cr.stroke()
+
+
+def draw_digital_date(cr, width, top, height, date, size, rgb):
+    advances = [COLON_ADVANCE if c in " ," else DIGIT_ADVANCE for c in date]
+    row_width = sum(advances) - 12
+    scale = min(size / FACE_HEIGHT, (height - 2) / FACE_HEIGHT,
+                max(0, width - 24) / row_width)
+    if not scale:
+        return
+    cr.save()
+    cr.translate((width - row_width * scale) / 2, top + (height - FACE_HEIGHT * scale) / 2)
+    cr.scale(scale, scale)
+    cr.set_source_rgb(*rgb)
+    cr.set_line_width(10)
+    for char, advance in zip(date, advances):
+        if char == ",":
+            cr.move_to(12, 82)
+            cr.line_to(4, 99)
+            cr.stroke()
+        elif char != " ":
+            draw_segments(cr, DIGITAL_GLYPHS[char], rgb)
+        cr.translate(advance, 0)
+    cr.restore()
 
 
 def draw_row(cr, width, top, height, value, clock_size, transparent, color, rgb):
@@ -404,17 +469,7 @@ def draw_row(cr, width, top, height, value, clock_size, transparent, color, rgb)
             cr.translate(COLON_ADVANCE, 0)
             continue
 
-        lit = DIGITS[int(char)]
-        for name, (points, x, y) in zip("abcdefg", SEGMENTS):
-            if transparent and name not in lit:
-                continue
-            cr.set_source_rgb(*(rgb if name in lit else unlit))
-            first, *rest = points
-            cr.move_to(first[0] + x, first[1] + y)
-            for px, py in rest:
-                cr.line_to(px + x, py + y)
-            cr.close_path()
-            cr.fill()
+        draw_segments(cr, DIGITAL_GLYPHS[char], rgb, None if transparent else unlit)
         cr.translate(DIGIT_ADVANCE, 0)
     cr.restore()
 
