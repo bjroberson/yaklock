@@ -1,7 +1,7 @@
 # Build from the root of a YaKlock checkout.
 pkgname=yaklock
-pkgver=0.12
-pkgrel=2
+pkgver=0.13
+pkgrel=1
 pkgdesc='Customizable digital clock with desktop and overlay widgets for Wayland'
 arch=('any')
 url='https://github.com/bjroberson/yaklock'

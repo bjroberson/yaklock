@@ -6,6 +6,19 @@ Resize it, keep it above your windows, adjust its opacity, or hide the decoratio
 
 ## Install on Omarchy or Arch Linux
 
+For v0.13, download `yaklock-0.13-1-any.pkg.tar.zst` and `SHA256SUMS`
+from [GitHub Releases](https://github.com/bjroberson/yaklock/releases/tag/v0.13)
+into an empty directory. Close YaKlock before upgrading. From that directory run
+
+```bash
+sha256sum --check --ignore-missing SHA256SUMS && sudo pacman -U ./yaklock-0.13-1-any.pkg.tar.zst
+```
+
+The shared checksum file covers both distributions. Expect an OK result for
+the package you downloaded.
+
+### Build locally on Arch
+
 Use a trusted checkout with Arch’s standard `base-devel` tools installed.
 Review the [PKGBUILD](PKGBUILD), then run this as your regular user from
 the repository root.
@@ -24,19 +37,19 @@ the session before migrating settings, run `yaklock --diagnostics`.
 On Hyprland, look for `GdkWaylandDisplay` and `Layer Shell: Available`.
 Use `yaklock --defaults` for a separate preview without autosave.
 
-For an upgrade, close YaKlock, update the checkout and run `makepkg -si`
+For a local build upgrade, close YaKlock, update the checkout and run `makepkg -si`
 again. Use `makepkg -fsi` to rebuild an existing package of the same
 version. Remove the package with `sudo pacman -R yaklock`. Your user
 settings remain in `${XDG_CONFIG_HOME:-$HOME/.config}/yaklock/`.
 
 ## Download for Ubuntu and Kubuntu
 
-[Download the latest Debian/Ubuntu package](https://github.com/bjroberson/yaklock/releases/latest).
+[Download the v0.13 Debian/Ubuntu package](https://github.com/bjroberson/yaklock/releases/tag/v0.13).
 Under **Assets**, download the `.deb` and `SHA256SUMS` into an empty directory.
 From that directory, verify and install the package.
 
 ```bash
-sha256sum --check SHA256SUMS && sudo apt install ./yaklock_*_all.deb
+sha256sum --check --ignore-missing SHA256SUMS && sudo apt install ./yaklock_0.13-1_all.deb
 ```
 
 APT resolves the runtime dependencies automatically. After installation,
@@ -47,7 +60,7 @@ launch YaKlock from your application menu.
 
 Track [known bugs](https://github.com/bjroberson/yaklock/issues?q=is%3Aissue+is%3Aopen+label%3Abug), [planned work](https://github.com/bjroberson/yaklock/issues), and [release milestones](https://github.com/bjroberson/yaklock/milestones).
 
-## First launch and upgrading to v0.12
+## First launch and upgrading to v0.13
 
 Preferences opens once for each desktop and session type, even with **Save
 Options on Close** off. The first launch creates a profile such as
@@ -259,13 +272,16 @@ YaKlock opens a regular window and retains the saved widget preference.
 
 ## Building and releasing
 
-For a release, update `VERSION` in `yaklock` and bump `debian/changelog` in the feature PR.
-The [Debian package workflow](https://github.com/bjroberson/yaklock/actions/workflows/debian-package.yml)
-builds and tests the package on relevant pull requests and every push to
-`main`. After a successful build on `main`, a new version publishes the
-tested package and checksum to GitHub Releases with generated release notes.
-For example, `0.10-1` becomes `v0.10`. Existing releases are left intact.
-A manual run on `main` can retry publication.
+See the [v0.13 release notes](docs/v0.13.md). For a new version, update
+`VERSION`, `debian/changelog`, `PKGBUILD`, the notes and download examples.
+Refresh the upgrade baseline in the [package workflow](.github/workflows/debian-package.yml).
+
+Both jobs build the same commit and test installation, upgrade and GTK behavior.
+PRs and manual runs only validate. Merging the corresponding `release/vX.Y`
+PR into `main` authorizes publication after both jobs pass. The workflow
+checks the tag and downloads the staged packages to verify their shared
+checksum file before making the draft public. Existing releases stay intact.
+If staging fails, inspect the draft and tag before retrying.
 
 ## License
 
