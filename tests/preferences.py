@@ -16,7 +16,9 @@ with tempfile.TemporaryDirectory() as config:
     # Xvfb has no layer shell. Exercise the same GTK window replacement path.
     native = module["layer_shell"]() is not None
     if not native:
-        ClockWindow.__init__.__globals__["layer_shell"] = lambda: MagicMock()
+        simulated = MagicMock()
+        simulated.get_protocol_version.return_value = int(os.getenv("TEST_LAYER_VERSION", "4"))
+        ClockWindow.__init__.__globals__["layer_shell"] = lambda: simulated
         print("Using simulated layer shell")
     else:
         print("Using native layer shell")
@@ -37,11 +39,30 @@ with tempfile.TemporaryDirectory() as config:
     def tabs():
         return dialog.get_content_area().get_children()[0]
 
+    def layer_of(widget):
+        if native:
+            return module["layer_shell"]().get_layer(widget)
+        return next(call.args[1] for call in reversed(simulated.set_layer.call_args_list)
+                    if call.args[0] is widget)
+
     def apply():
         dialog.get_widget_for_response(Gtk.ResponseType.APPLY).clicked()
         settle()
         current, = app.get_windows()
         assert current.preferences is dialog and dialog.get_mapped() and not unmapped
+        shell = current.shell
+        if shell.get_protocol_version() >= 4:
+            if native:
+                assert shell.get_layer(dialog) == shell.Layer.OVERLAY
+                right = current.active_mode == "overlay" and current.position.endswith("-left")
+                assert shell.get_anchor(dialog, shell.Edge.RIGHT) == right
+                assert shell.get_anchor(dialog, shell.Edge.LEFT) != right
+                assert shell.get_keyboard_mode(dialog) == shell.KeyboardMode.ON_DEMAND
+            else:
+                shell.set_layer.assert_any_call(dialog, shell.Layer.OVERLAY)
+        if current.widget_mode:
+            top = current.active_mode == "overlay" and dialog.dialog_shell
+            assert layer_of(current) == (shell.Layer.TOP if top else shell.Layer.BOTTOM)
         return current
 
     settle()
@@ -69,5 +90,13 @@ with tempfile.TemporaryDirectory() as config:
     window, = app.get_windows()
     assert window.active_mode == "overlay" and window.preferences is None
     assert module["load_options"]()["display_mode"] == "window"
+    window.show_preferences()
+    dialog = window.preferences
+    unmapped.clear()
+    dialog.connect("unmap", lambda *_: unmapped.append(True))
+    assert apply() is window
+    window.preferences.response(Gtk.ResponseType.CLOSE)
+    settle()
+    assert layer_of(window) == window.shell.Layer.TOP
     window.destroy()
     assert module["load_options"]()["display_mode"] == "overlay"

@@ -103,6 +103,23 @@ SEGMENTS = (
     (HORIZONTAL, 5, 90), (VERTICAL, 0, 52), (VERTICAL, 0, 5),
     (HORIZONTAL, 5, 45),
 )
+# Letters share the seven digit segments. Add a split center stem and
+# four diagonals for weekday and month names.
+LETTER_STROKES = {
+    "h": (27, 6, 27, 48), "i": (27, 52, 27, 94),
+    "j": (6, 7, 26, 48), "k": (48, 7, 28, 48),
+    "l": (26, 52, 6, 93), "m": (28, 52, 48, 93),
+}
+DIGITAL_GLYPHS = dict(zip("0123456789", DIGITS))
+DIGITAL_GLYPHS.update({
+    "A": "abcefg", "B": "abcdghi", "C": "adef", "D": "abcdhi",
+    "E": "adefg", "F": "aefg", "G": "acdefg", "H": "bcefg",
+    "I": "adhi", "J": "bcde", "K": "efkm", "L": "def",
+    "M": "bcefjk", "N": "bcefjm", "O": "abcdef", "P": "abefg",
+    "Q": "abcdefm", "R": "abefgm", "S": "acdfg", "T": "ahi",
+    "U": "bcdef", "V": "efkl", "W": "bceflm", "X": "jklm",
+    "Y": "ijk", "Z": "adkl",
+})
 DIGIT_ADVANCE = 66
 COLON_ADVANCE = 30
 FACE_HEIGHT = 100
@@ -367,6 +384,12 @@ def draw_face(cr, width, height, value, date, clock_size, date_size, transparent
     else:
         draw_row(cr, width, padding, time_height, value, clock_size, transparent, color, rgb)
     if date_height > 2:
+        digital_date = date.upper()
+        if not clock_font and all(c in DIGITAL_GLYPHS or c in " ," for c in digital_date):
+            draw_digital_date(cr, width, height - padding - date_height, date_height,
+                              digital_date, date_size, rgb)
+            return
+        # Keep localized dates intact when the segment alphabet cannot express them.
         cr.select_font_face(clock_font or "Sans")
         cr.set_font_size(date_size)
         extents = cr.text_extents(date)
@@ -381,6 +404,48 @@ def draw_face(cr, width, height, value, date, clock_size, date_size, transparent
                    height - padding - date_height / 2
                    - extents.y_bearing - extents.height / 2)
         cr.show_text(date)
+
+
+def draw_segments(cr, lit, rgb, unlit=None):
+    for name, (points, x, y) in zip("abcdefg", SEGMENTS):
+        if unlit is None and name not in lit:
+            continue
+        cr.set_source_rgb(*(rgb if name in lit else unlit))
+        first, *rest = points
+        cr.move_to(first[0] + x, first[1] + y)
+        for px, py in rest:
+            cr.line_to(px + x, py + y)
+        cr.close_path()
+        cr.fill()
+    for name in lit:
+        if name in LETTER_STROKES:
+            x1, y1, x2, y2 = LETTER_STROKES[name]
+            cr.move_to(x1, y1)
+            cr.line_to(x2, y2)
+            cr.stroke()
+
+
+def draw_digital_date(cr, width, top, height, date, size, rgb):
+    advances = [COLON_ADVANCE if c in " ," else DIGIT_ADVANCE for c in date]
+    row_width = sum(advances) - 12
+    scale = min(size / FACE_HEIGHT, (height - 2) / FACE_HEIGHT,
+                max(0, width - 24) / row_width)
+    if not scale:
+        return
+    cr.save()
+    cr.translate((width - row_width * scale) / 2, top + (height - FACE_HEIGHT * scale) / 2)
+    cr.scale(scale, scale)
+    cr.set_source_rgb(*rgb)
+    cr.set_line_width(10)
+    for char, advance in zip(date, advances):
+        if char == ",":
+            cr.move_to(12, 82)
+            cr.line_to(4, 99)
+            cr.stroke()
+        elif char != " ":
+            draw_segments(cr, DIGITAL_GLYPHS[char], rgb)
+        cr.translate(advance, 0)
+    cr.restore()
 
 
 def draw_row(cr, width, top, height, value, clock_size, transparent, color, rgb):
@@ -404,17 +469,7 @@ def draw_row(cr, width, top, height, value, clock_size, transparent, color, rgb)
             cr.translate(COLON_ADVANCE, 0)
             continue
 
-        lit = DIGITS[int(char)]
-        for name, (points, x, y) in zip("abcdefg", SEGMENTS):
-            if transparent and name not in lit:
-                continue
-            cr.set_source_rgb(*(rgb if name in lit else unlit))
-            first, *rest = points
-            cr.move_to(first[0] + x, first[1] + y)
-            for px, py in rest:
-                cr.line_to(px + x, py + y)
-            cr.close_path()
-            cr.fill()
+        draw_segments(cr, DIGITAL_GLYPHS[char], rgb, None if transparent else unlit)
         cr.translate(DIGIT_ADVANCE, 0)
     cr.restore()
 
@@ -517,6 +572,31 @@ def diagnostics():
 
 def diagnostic_text(info):
     return "\n".join(f"{label}: {value}" for label, value in info.items())
+
+
+def setup_dialog_layer(shell, dialog):
+    shell.init_for_window(dialog)
+    shell.set_namespace(dialog, "yaklock-preferences")
+    shell.set_layer(dialog, shell.Layer.OVERLAY)
+    shell.set_keyboard_mode(dialog, shell.KeyboardMode.ON_DEMAND)
+    shell.set_exclusive_zone(dialog, 0)
+    dialog.set_decorated(False)
+    dialog.set_resizable(False)
+
+
+class LayerColorButton(Gtk.ColorButton):
+    # GTK's built-in chooser is a normal window. It would open underneath
+    # the preview and the preferences layer.
+    def do_clicked(self):
+        parent = self.get_toplevel()
+        chooser = Gtk.ColorChooserDialog(title=self.get_title(), transient_for=parent)
+        setup_dialog_layer(parent.dialog_shell, chooser)
+        chooser.set_use_alpha(False)
+        chooser.set_rgba(self.get_rgba())
+        if chooser.run() == Gtk.ResponseType.OK:
+            self.set_rgba(chooser.get_rgba())
+            self.emit("color-set")
+        chooser.destroy()
 
 
 class ClockWindow(Gtk.ApplicationWindow):
@@ -666,6 +746,8 @@ class ClockWindow(Gtk.ApplicationWindow):
                     message_type=Gtk.MessageType.ERROR,
                     buttons=Gtk.ButtonsType.CLOSE, text="Could not save clock options",
                 )
+                if parent.dialog_shell:
+                    setup_dialog_layer(parent.dialog_shell, dialog)
                 dialog.format_secondary_text(str(error))
                 dialog.connect("response", lambda widget, _response: widget.destroy())
                 dialog.show_all()
@@ -790,6 +872,8 @@ class ClockWindow(Gtk.ApplicationWindow):
     def restore_defaults(self, button, factory):
         dialog = Gtk.MessageDialog(transient_for=self.preferences, modal=True,
                                    text=button.get_label() + "?")
+        if self.preferences.dialog_shell:
+            setup_dialog_layer(self.preferences.dialog_shell, dialog)
         detail = ("Reset shared appearance and this profile to the original window settings."
                   if factory else "Reset this desktop’s window and widget settings. "
                   "Keep your shared appearance.")
@@ -813,7 +897,13 @@ class ClockWindow(Gtk.ApplicationWindow):
             self.preferences.present()
             return
         dialog = Gtk.Dialog(title="YaKlock Preferences", modal=True)
-        if HYPRLAND:
+        dialog.dialog_shell = None
+        if self.shell and self.shell.get_protocol_version() >= 4:
+            # Apply can switch from Window or Desktop to Overlay without
+            # remapping this dialog. Give it its Wayland role before show.
+            dialog.dialog_shell = self.shell
+            setup_dialog_layer(self.shell, dialog)
+        elif HYPRLAND:
             # Hyprland centers transients on their parent, even at screen edges.
             # A fixed-size standalone dialog floats independently of the clock.
             dialog.set_resizable(False)
@@ -826,8 +916,25 @@ class ClockWindow(Gtk.ApplicationWindow):
         dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         self.populate_preferences(dialog)
 
+    def set_overlay_layer(self, layer):
+        self.shell.set_layer(self, layer)
+        # Covered outputs can stop sending frame callbacks.
+        if self.get_mapped() and hasattr(self.shell, "try_force_commit"):
+            self.shell.try_force_commit(self)
+
     def populate_preferences(self, dialog, page=0):
         self.preferences = dialog
+        if not dialog.dialog_shell and self.active_mode == "overlay":
+            self.set_overlay_layer(self.shell.Layer.BOTTOM)
+        if dialog.dialog_shell:
+            # Keep the preview in place. Put the controls on the other
+            # side of the screen, including after Apply replaces the clock.
+            shell = self.shell
+            clock_on_left = self.active_mode == "overlay" and self.position.endswith("-left")
+            for edge, anchor in ((shell.Edge.LEFT, not clock_on_left),
+                                 (shell.Edge.RIGHT, clock_on_left)):
+                shell.set_anchor(dialog, edge, anchor)
+                shell.set_margin(dialog, edge, 24 if anchor else 0)
         grid = Gtk.Grid(column_spacing=16, row_spacing=8, margin=16)
         tabs = Gtk.Notebook()
         tabs.append_page(grid, Gtk.Label(label="Clock"))
@@ -836,7 +943,7 @@ class ClockWindow(Gtk.ApplicationWindow):
         else:
             placement = Gtk.Label(
                 label="Widget placement requires native Wayland and GTK Layer Shell.\n"
-                      "On Ubuntu, install gir1.2-gtklayershell-0.1 and restart YaKlock.\n"
+                      "Install gtk-layer-shell (Arch) or gir1.2-gtklayershell-0.1 (Ubuntu), then restart.\n"
                       "Use a compositor that supports Layer Shell, such as Hyprland.",
                 margin=16, wrap=True)
         tabs.append_page(placement, Gtk.Label(label="Widget placement"))
@@ -891,7 +998,8 @@ class ClockWindow(Gtk.ApplicationWindow):
         color_row = len(choices) + len(sizes)
         rgba = Gdk.RGBA()
         rgba.parse(self.text_color)
-        color = Gtk.ColorButton(rgba=rgba, use_alpha=False, title="Clock text color")
+        color_button = LayerColorButton if dialog.dialog_shell else Gtk.ColorButton
+        color = color_button(rgba=rgba, use_alpha=False, title="Clock text color")
         color.connect("color-set", self.set_text_color)
         reset = Gtk.Button(label="Reset to Default")
         reset.connect("clicked", self.reset_text_color, color)
@@ -941,6 +1049,8 @@ class ClockWindow(Gtk.ApplicationWindow):
             getattr(self, key) != value for key, value in self.initial_placement.items()
         )
         if not self.shell or (self.display_mode == self.active_mode and not moved):
+            if not keep_open and not dialog.dialog_shell and self.active_mode == "overlay":
+                self.set_overlay_layer(self.shell.Layer.TOP)
             return
 
         self.replace_clock(self.current_options(), dialog if keep_open else None)

@@ -3,7 +3,9 @@
 set -euo pipefail
 clock=$1
 export GDK_BACKEND=x11 NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory GIO_USE_VFS=local
+/usr/bin/python3 tests/face.py "$clock"
 /usr/bin/python3 tests/preferences.py "$clock"
+TEST_LAYER_VERSION=3 /usr/bin/python3 tests/preferences.py "$clock"
 timeout 180 /usr/bin/python3 tests/profiles.py "$clock"
 export XDG_CONFIG_HOME
 XDG_CONFIG_HOME=$(mktemp -d)
