@@ -519,6 +519,31 @@ def diagnostic_text(info):
     return "\n".join(f"{label}: {value}" for label, value in info.items())
 
 
+def setup_dialog_layer(shell, dialog):
+    shell.init_for_window(dialog)
+    shell.set_namespace(dialog, "yaklock-preferences")
+    shell.set_layer(dialog, shell.Layer.OVERLAY)
+    shell.set_keyboard_mode(dialog, shell.KeyboardMode.ON_DEMAND)
+    shell.set_exclusive_zone(dialog, 0)
+    dialog.set_decorated(False)
+    dialog.set_resizable(False)
+
+
+class LayerColorButton(Gtk.ColorButton):
+    # GTK's built-in chooser is a normal window. It would open underneath
+    # the preview and the preferences layer.
+    def do_clicked(self):
+        parent = self.get_toplevel()
+        chooser = Gtk.ColorChooserDialog(title=self.get_title(), transient_for=parent)
+        setup_dialog_layer(parent.dialog_shell, chooser)
+        chooser.set_use_alpha(False)
+        chooser.set_rgba(self.get_rgba())
+        if chooser.run() == Gtk.ResponseType.OK:
+            self.set_rgba(chooser.get_rgba())
+            self.emit("color-set")
+        chooser.destroy()
+
+
 class ClockWindow(Gtk.ApplicationWindow):
     def __init__(self, app, options=None, saved=None):
         super().__init__(application=app, title="YaKlock")
@@ -666,6 +691,8 @@ class ClockWindow(Gtk.ApplicationWindow):
                     message_type=Gtk.MessageType.ERROR,
                     buttons=Gtk.ButtonsType.CLOSE, text="Could not save clock options",
                 )
+                if parent.dialog_shell:
+                    setup_dialog_layer(parent.dialog_shell, dialog)
                 dialog.format_secondary_text(str(error))
                 dialog.connect("response", lambda widget, _response: widget.destroy())
                 dialog.show_all()
@@ -790,6 +817,8 @@ class ClockWindow(Gtk.ApplicationWindow):
     def restore_defaults(self, button, factory):
         dialog = Gtk.MessageDialog(transient_for=self.preferences, modal=True,
                                    text=button.get_label() + "?")
+        if self.preferences.dialog_shell:
+            setup_dialog_layer(self.preferences.dialog_shell, dialog)
         detail = ("Reset shared appearance and this profile to the original window settings."
                   if factory else "Reset this desktop’s window and widget settings. "
                   "Keep your shared appearance.")
@@ -813,7 +842,13 @@ class ClockWindow(Gtk.ApplicationWindow):
             self.preferences.present()
             return
         dialog = Gtk.Dialog(title="YaKlock Preferences", modal=True)
-        if HYPRLAND:
+        dialog.dialog_shell = None
+        if self.shell and self.shell.get_protocol_version() >= 4:
+            # Apply can switch from Window or Desktop to Overlay without
+            # remapping this dialog. Give it its Wayland role before show.
+            dialog.dialog_shell = self.shell
+            setup_dialog_layer(self.shell, dialog)
+        elif HYPRLAND:
             # Hyprland centers transients on their parent, even at screen edges.
             # A fixed-size standalone dialog floats independently of the clock.
             dialog.set_resizable(False)
@@ -828,17 +863,23 @@ class ClockWindow(Gtk.ApplicationWindow):
 
     def set_overlay_layer(self, layer):
         self.shell.set_layer(self, layer)
-        # Covered outputs can stop sending frame callbacks. GTK Layer Shell
-        # 0.9+ can flush the layer change without waiting for another frame.
+        # Covered outputs can stop sending frame callbacks.
         if self.get_mapped() and hasattr(self.shell, "try_force_commit"):
             self.shell.try_force_commit(self)
 
     def populate_preferences(self, dialog, page=0):
         self.preferences = dialog
-        # A top-layer widget can cover even a modal dialog. Apply also
-        # rebuilds these controls when the clock surface is replaced.
-        if self.active_mode == "overlay":
+        if not dialog.dialog_shell and self.active_mode == "overlay":
             self.set_overlay_layer(self.shell.Layer.BOTTOM)
+        if dialog.dialog_shell:
+            # Keep the preview in place. Put the controls on the other
+            # side of the screen, including after Apply replaces the clock.
+            shell = self.shell
+            clock_on_left = self.active_mode == "overlay" and self.position.endswith("-left")
+            for edge, anchor in ((shell.Edge.LEFT, not clock_on_left),
+                                 (shell.Edge.RIGHT, clock_on_left)):
+                shell.set_anchor(dialog, edge, anchor)
+                shell.set_margin(dialog, edge, 24 if anchor else 0)
         grid = Gtk.Grid(column_spacing=16, row_spacing=8, margin=16)
         tabs = Gtk.Notebook()
         tabs.append_page(grid, Gtk.Label(label="Clock"))
@@ -902,7 +943,8 @@ class ClockWindow(Gtk.ApplicationWindow):
         color_row = len(choices) + len(sizes)
         rgba = Gdk.RGBA()
         rgba.parse(self.text_color)
-        color = Gtk.ColorButton(rgba=rgba, use_alpha=False, title="Clock text color")
+        color_button = LayerColorButton if dialog.dialog_shell else Gtk.ColorButton
+        color = color_button(rgba=rgba, use_alpha=False, title="Clock text color")
         color.connect("color-set", self.set_text_color)
         reset = Gtk.Button(label="Reset to Default")
         reset.connect("clicked", self.reset_text_color, color)
@@ -952,7 +994,7 @@ class ClockWindow(Gtk.ApplicationWindow):
             getattr(self, key) != value for key, value in self.initial_placement.items()
         )
         if not self.shell or (self.display_mode == self.active_mode and not moved):
-            if not keep_open and self.active_mode == "overlay":
+            if not keep_open and not dialog.dialog_shell and self.active_mode == "overlay":
                 self.set_overlay_layer(self.shell.Layer.TOP)
             return
 

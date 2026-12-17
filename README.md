@@ -229,9 +229,11 @@ Under **Preferences → Widget placement**, choose a monitor and one of nine
 positions. Set width and height in logical pixels. Insets measure inward
 from the selected edges. Centering an axis disables its inset. Click
 **Apply** to update the placement. Desktop and Overlay share the placement.
-While Preferences is open, Overlay temporarily moves behind normal windows
-so it cannot cover the controls. Apply keeps the dialog open. Close it to
-see the clock above your windows again.
+On compositors with Layer Shell version 4 or later, Preferences opens above
+Overlay and moves to the right when the clock is anchored on the left.
+**Apply** keeps Preferences open so you can check the clock’s placement.
+On older versions, Overlay moves behind normal windows until you close
+Preferences.
 
 **Reset placement** restores Automatic, top right, 460 × 136 and 24 px insets.
 
