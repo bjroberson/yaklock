@@ -11,7 +11,8 @@ export XDG_CONFIG_HOME
 XDG_CONFIG_HOME=$(mktemp -d)
 mkdir "$XDG_CONFIG_HOME/yaklock"
 config="$XDG_CONFIG_HOME/yaklock/options.json"
-"$clock" -version | grep -Fx "YaKlock $(dpkg-parsechangelog -SVersion | cut -d- -f1)"
+version=$(sed -n '1s/^yaklock (\([0-9.]*\)-.*/\1/p' debian/changelog)
+"$clock" -version | grep -Fx "YaKlock $version"
 env -u DISPLAY -u WAYLAND_DISPLAY "$clock" -diagnostics | grep -F 'Configuration status: missing'
 test ! -e "$config"
 trap 'kill ${preview:-} ${primary:-} 2>/dev/null || true' EXIT

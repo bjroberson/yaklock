@@ -1,17 +1,9 @@
-name: Debian package
+name: Debian and Arch packages
 
 on:
   push:
     branches: [main]
   pull_request:
-    paths:
-      - 'tests/**'
-      - 'debian/**'
-      - '.github/workflows/debian-package.yml'
-      - 'yaklock'
-      - 'io.github.bjroberson.yaklock.desktop'
-      - 'icons/**'
-      - 'LICENSE'
   workflow_dispatch:
 
 permissions:
@@ -19,71 +11,107 @@ permissions:
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [debian, arch]
     runs-on: ubuntu-24.04
-    outputs:
-      tag: ${{ steps.version.outputs.tag }}
+    container: ${{ matrix.distro == 'arch' && 'archlinux:base-devel' || null }}
     steps:
+      - name: Prepare Arch build environment
+        if: matrix.distro == 'arch'
+        run: |
+          pacman -Syu --needed --noconfirm git python python-gobject python-cairo gtk3 gtk-layer-shell \
+            xorg-server-xvfb xdotool dbus ttf-dejavu desktop-file-utils
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Install build tools
+      - name: Prepare Debian build environment
+        if: matrix.distro == 'debian'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential debhelper desktop-file-utils \
             python3-gi python3-cairo gir1.2-gtk-3.0 xvfb xauth xdotool dbus-daemon
 
-      - name: Read release version
-        id: version
+      - name: Build, upgrade, reinstall and run GTK tests
+        shell: bash
         run: |
-          version=$(dpkg-parsechangelog -SVersion)
-          echo "tag=v${version%-1}" >> "$GITHUB_OUTPUT"
+          test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$GITHUB_SHA"
+          export VERSION=$(sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p' yaklock)
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+$ ]]
+          export BASELINE=$(mktemp -d)/previous
+          mkdir "$BASELINE"
+          git -c safe.directory="$PWD" archive 64f94d40741ed38c4dbb3e22e5719b5de9a62102 | tar -x -C "$BASELINE"
+          chmod 755 "$(dirname "$BASELINE")"
+          bash .github/scripts/package.sh "${{ matrix.distro }}"
 
-      - name: Build and inspect package
-        run: |
-          dpkg-buildpackage -us -uc -b
-          package="yaklock_$(dpkg-parsechangelog -SVersion)_all.deb"
-          mkdir -p artifacts
-          cp "../$package" artifacts/
-          dpkg-deb --info "artifacts/$package"
-          dpkg-deb --contents "artifacts/$package"
-          root=$(mktemp -d)
-          dpkg-deb --extract "artifacts/$package" "$root"
-          test -x "$root/usr/bin/yaklock"
-          cmp yaklock "$root/usr/bin/yaklock"
-          desktop-file-validate "$root/usr/share/applications/io.github.bjroberson.yaklock.desktop"
-          diff -r icons/hicolor "$root/usr/share/icons/hicolor"
-          xvfb-run -a dbus-run-session -- bash tests/cli.sh "$root/usr/bin/yaklock"
-          cd artifacts
-          sha256sum "$package" > SHA256SUMS
-
-      - name: Upload package and checksum
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: yaklock-debian-package
+          name: yaklock-${{ matrix.distro }}-${{ github.sha }}
           path: artifacts/
           if-no-files-found: error
 
-  release:
+  verify:
     needs: build
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(dpkg-parsechangelog -SVersion)
+          tag="v${version%-1}"
+          mkdir bundle
+          for distro in debian arch; do
+            gh run download "$GITHUB_RUN_ID" -n "yaklock-$distro-$GITHUB_SHA" -D bundle
+          done
+          cd bundle
+          test "$(ls -A | wc -l)" -eq 2
+          sha256sum "yaklock_${version}_all.deb" "yaklock-${version}-any.pkg.tar.zst" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/main ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" > "$RUNNER_TEMP/prs.json"
+            if jq -e --arg sha "$GITHUB_SHA" --arg branch "release/$tag" --arg repo "$GITHUB_REPOSITORY" \
+              'any(.[]; .merged_at != null and .merge_commit_sha == $sha and .base.ref == "main"
+                and .head.ref == $branch and .head.repo.full_name == $repo)' "$RUNNER_TEMP/prs.json"; then
+              echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-${{ github.sha }}
+          path: bundle/
+          if-no-files-found: error
+
+  release:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verify.outputs.tag != ''
     runs-on: ubuntu-24.04
     permissions:
       actions: read
       contents: write
     concurrency: yaklock-release
     steps:
-      - name: Publish the verified package for a new version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Stage, verify and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
-        run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists. Leaving its assets unchanged."
-            exit 0
-          fi
-          gh run download "$GITHUB_RUN_ID" --name yaklock-debian-package
-          sha256sum --check SHA256SUMS
-          gh release create "$TAG" yaklock_*_all.deb SHA256SUMS \
-            --target "$GITHUB_SHA" --title "YaKlock $TAG" --generate-notes --latest
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: bash .github/scripts/release.sh
