@@ -4,7 +4,7 @@ set -euo pipefail
 desktop=io.github.bjroberson.yaklock.desktop
 mkdir artifacts
 if [[ $1 == arch ]]; then
-    useradd -m builder
+    useradd -m -U builder
     chown -R builder:builder "$PWD" "$BASELINE"
     # GitHub mounts the workspace below a container-specific path.
     runuser -u builder -- bash -c 'cd "$1" && makepkg --noconfirm' _ "$BASELINE"
