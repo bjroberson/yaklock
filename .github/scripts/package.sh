@@ -2,20 +2,33 @@
 # Only run on disposable CI systems. Install the candidate twice, once as an upgrade.
 set -euo pipefail
 desktop=io.github.bjroberson.yaklock.desktop
-mkdir artifacts
+baseline=64f94d40741ed38c4dbb3e22e5719b5de9a62102
+work=$(mktemp -d)
+BASELINE=$work/previous
+artifacts=$PWD/artifacts
+mkdir "$artifacts"
 if [[ $1 == arch ]]; then
     useradd -m -U builder
-    chown -R builder:builder "$PWD" "$BASELINE"
-    # GitHub mounts the workspace below a container-specific path.
-    runuser -u builder -- bash -c 'cd "$1" && makepkg --noconfirm' _ "$BASELINE"
+    chown builder:builder "$work"
+    export_source() {
+        runuser -u builder -- mkdir "$2"
+        git archive "$1" | runuser -u builder -- tar -x -C "$2"
+    }
+    export_source "$baseline" "$BASELINE"
+    export_source "$GITHUB_SHA" "$work/current"
+    stat -c '%n %u:%g %a' . .git "$BASELINE" "$work/current"
+    (cd "$BASELINE" && runuser -u builder -- makepkg --noconfirm)
+    cd "$work/current"
     runuser -u builder -- makepkg --noconfirm
-    package="artifacts/yaklock-$VERSION-1-any.pkg.tar.zst"
+    package="$artifacts/yaklock-$VERSION-1-any.pkg.tar.zst"
     mv "yaklock-$VERSION-1-any.pkg.tar.zst" "$package"
     [[ $(pacman -Qp "$package") == "yaklock $VERSION-1" ]]
     install=(pacman -U --noconfirm)
     remove=(pacman -R --noconfirm yaklock)
     previous="$BASELINE/yaklock-0.12-2-any.pkg.tar.zst"
 else
+    mkdir "$BASELINE"
+    git archive "$baseline" | tar -x -C "$BASELINE"
     [[ $(dpkg-parsechangelog -SVersion) == "$VERSION-1" ]]
     (cd "$BASELINE" && dpkg-buildpackage -us -uc -b)
     dpkg-buildpackage -us -uc -b

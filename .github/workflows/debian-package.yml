@@ -27,6 +27,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          # Let checkout create both the worktree and .git as the job user.
+          path: source
+          set-safe-directory: false
           fetch-depth: 0
           persist-credentials: false
 
@@ -39,20 +42,19 @@ jobs:
 
       - name: Build, upgrade, reinstall and run GTK tests
         shell: bash
+        working-directory: source
         run: |
-          test "$(git -c safe.directory="$PWD" rev-parse HEAD)" = "$GITHUB_SHA"
+          id
+          stat -c '%n %u:%g %a' .. . .git
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           export VERSION=$(sed -n 's/^VERSION = "\([0-9.]*\)"$/\1/p' yaklock)
           [[ $VERSION =~ ^[0-9]+\.[0-9]+$ ]]
-          export BASELINE=$(mktemp -d)/previous
-          mkdir "$BASELINE"
-          git -c safe.directory="$PWD" archive 64f94d40741ed38c4dbb3e22e5719b5de9a62102 | tar -x -C "$BASELINE"
-          chmod 755 "$(dirname "$BASELINE")"
           bash .github/scripts/package.sh "${{ matrix.distro }}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: yaklock-${{ matrix.distro }}-${{ github.sha }}
-          path: artifacts/
+          path: source/artifacts/
           if-no-files-found: error
 
   verify:
